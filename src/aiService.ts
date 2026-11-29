@@ -1,14 +1,17 @@
 import {
   AIProvider,
   DEFAULT_DOUBT_SYSTEM_PROMPT,
-  DEFAULT_MODELS,
   DEFAULT_QUICK_ASK_SYSTEM_PROMPT,
+  DEFAULT_SIDEBAR_CHAT_SYSTEM_PROMPT,
   DoubtTurn,
+  ModelChainEntry,
   ModelInfo,
   PROMPT_PRESETS,
   PROVIDERS,
   PROVIDER_ORDER,
   PlatoReaderSettings,
+  SidebarEntry,
+  buildChainFromLegacyFields,
 } from "./types";
 
 export interface HttpResponseData {
@@ -77,27 +80,11 @@ export function getEffectiveKey(settings: PlatoReaderSettings, provider: AIProvi
   return (settings.apiKeys[provider] ?? "").trim();
 }
 
-export function getCandidateModels(settings: PlatoReaderSettings, provider: AIProvider): string[] {
-  const models: string[] = [];
-  const pushUnique = (id?: string) => {
-    const trimmed = id?.trim();
-    if (trimmed && !models.includes(trimmed)) {
-      models.push(trimmed);
-    }
-  };
-
-  pushUnique(settings.selectedModels[provider]);
-  if (settings.fallbackProvider === provider) {
-    pushUnique(settings.fallbackModel);
+export function getEffectiveModelChain(settings: PlatoReaderSettings): ModelChainEntry[] {
+  if (Array.isArray(settings.modelChain) && settings.modelChain.length > 0) {
+    return settings.modelChain;
   }
-  pushUnique(PROVIDERS[provider].defaultModel);
-  for (const m of settings.cachedModels[provider] ?? []) {
-    pushUnique(m.id);
-  }
-  for (const m of DEFAULT_MODELS[provider] ?? []) {
-    pushUnique(m.id);
-  }
-  return models;
+  return buildChainFromLegacyFields(settings);
 }
 
 export function hasAnyConfiguredKey(settings: PlatoReaderSettings): boolean {
@@ -185,6 +172,43 @@ export class PlatoAIService {
     });
   }
 
+  async chatInSidebar(params: {
+    message: string;
+    noteTitle: string;
+    noteContext: string | null;
+    recentEntries: SidebarEntry[];
+    settings: PlatoReaderSettings;
+  }): Promise<ExplainResult> {
+    const systemPrompt =
+      params.settings.sidebarChatSystemPrompt.trim() || DEFAULT_SIDEBAR_CHAT_SYSTEM_PROMPT;
+
+    const parts: string[] = [];
+    if (params.noteContext && params.noteContext.trim().length > 0) {
+      parts.push(
+        `Active Markdown Note (${params.noteTitle}):\n"""${params.noteContext.trim()}"""`,
+      );
+    }
+
+    const recent = params.recentEntries.filter((e) => !e.error && e.answerMarkdown.trim()).slice(-6);
+    if (recent.length > 0) {
+      const threadText = recent
+        .map((e) => {
+          const prefix = e.kind === "explain" ? "Highlighted Passage" : "User";
+          return `${prefix}: ${e.promptOrSelection}\nAssistant: ${e.answerMarkdown}`;
+        })
+        .join("\n\n");
+      parts.push(`Recent Sidebar Thread:\n${threadText}`);
+    }
+
+    parts.push(`User Prompt:\n"""${params.message}"""\n\nReply directly and clearly:`);
+
+    return this.executeWithFallback({
+      settings: params.settings,
+      systemPrompt,
+      userPrompt: parts.join("\n\n"),
+    });
+  }
+
   async fetchModels(provider: AIProvider, apiKey: string): Promise<ModelInfo[]> {
     const cleanKey = apiKey.trim();
     if (!cleanKey) {
@@ -218,7 +242,13 @@ export class PlatoAIService {
           "OpenAI",
           (item) => {
             const id = String(item.id ?? "");
-            if (!id || (!id.startsWith("gpt-") && !id.startsWith("o1") && !id.startsWith("o3") && !id.startsWith("o4"))) {
+            if (
+              !id ||
+              (!id.startsWith("gpt-") &&
+                !id.startsWith("o1") &&
+                !id.startsWith("o3") &&
+                !id.startsWith("o4"))
+            ) {
               return null;
             }
             return { id, name: id };
@@ -233,46 +263,37 @@ export class PlatoAIService {
     userPrompt: string;
   }): Promise<ExplainResult> {
     const { settings, systemPrompt, userPrompt } = params;
-    const candidates: Array<{ provider: AIProvider; model: string; key: string; isPrimary: boolean }> = [];
+    const configuredChain = getEffectiveModelChain(settings);
+    const candidates: Array<{ provider: AIProvider; model: string; key: string; isPrimary: boolean }> =
+      [];
 
     const addCandidate = (provider: AIProvider, model: string, key: string, isPrimary: boolean) => {
+      const cleanModel = model.trim() || PROVIDERS[provider].defaultModel;
       if (!key) return;
-      if (!candidates.some((c) => c.provider === provider && c.model === model)) {
-        candidates.push({ provider, model, key, isPrimary });
+      if (!candidates.some((c) => c.provider === provider && c.model === cleanModel)) {
+        candidates.push({ provider, model: cleanModel, key, isPrimary });
       }
     };
 
-    const primaryProvider = settings.selectedProvider;
-    const primaryKey = getEffectiveKey(settings, primaryProvider);
-    const primaryModel = settings.selectedModels[primaryProvider] || PROVIDERS[primaryProvider].defaultModel;
-    if (primaryKey) {
-      addCandidate(primaryProvider, primaryModel, primaryKey, true);
-    }
-
-    const fbProvider = settings.fallbackProvider;
-    if (fbProvider && fbProvider !== primaryProvider) {
-      const fbKey = getEffectiveKey(settings, fbProvider);
-      if (fbKey) {
-        const fbModel = settings.fallbackModel?.trim() || settings.selectedModels[fbProvider] || PROVIDERS[fbProvider].defaultModel;
-        addCandidate(fbProvider, fbModel, fbKey, candidates.length === 0);
-        for (const m of getCandidateModels(settings, fbProvider)) {
-          addCandidate(fbProvider, m, fbKey, false);
-        }
+    // 1. Follow the user's explicit fallback hierarchy in exact order
+    configuredChain.forEach((entry, idx) => {
+      const key = getEffectiveKey(settings, entry.provider);
+      if (key) {
+        addCandidate(entry.provider, entry.model, key, idx === 0);
       }
-    }
+    });
 
+    // 2. Last-resort safety net: any other configured provider key not already in the chain
     for (const provider of PROVIDER_ORDER) {
-      if (provider === primaryProvider || provider === fbProvider) continue;
       const key = getEffectiveKey(settings, provider);
       if (!key) continue;
-      for (const m of getCandidateModels(settings, provider)) {
-        addCandidate(provider, m, key, candidates.length === 0);
-      }
+      const model = settings.selectedModels[provider] || PROVIDERS[provider].defaultModel;
+      addCandidate(provider, model, key, candidates.length === 0);
     }
 
     if (candidates.length === 0) {
       throw new Error(
-        `No API key configured for ${PROVIDERS[primaryProvider].displayName} or any fallback provider. Open PlatoReader plugin settings to add or import keys.`,
+        "No API key configured for any provider in your fallback hierarchy. Open PlatoReader settings to add or import keys.",
       );
     }
 
@@ -293,7 +314,7 @@ export class PlatoAIService {
           modelDisplay: candidate.isPrimary ? baseDisplay : `${baseDisplay} [Fallback]`,
           fallbackUsed: candidate.isPrimary
             ? null
-            : `${PROVIDERS[candidate.provider].displayName} (${candidate.model})`,
+            : `${PROVIDERS[candidate.provider].shortDisplayName} (${candidate.model})`,
         };
       } catch (err) {
         if (!firstError) {
@@ -302,7 +323,7 @@ export class PlatoAIService {
       }
     }
 
-    throw firstError ?? new Error("All configured AI providers failed.");
+    throw firstError ?? new Error("All configured AI providers in the fallback chain failed.");
   }
 
   private async callProvider(params: {
@@ -330,7 +351,7 @@ export class PlatoAIService {
           url: "https://openrouter.ai/api/v1/chat/completions",
           providerName: "OpenRouter",
           extraHeaders: {
-            "HTTP-Referer": "https://github.com/owlshul/PlatoReader",
+            "HTTP-Referer": "https://github.com/owlshul/plato-reader-obsidian",
             "X-Title": "PlatoReader Obsidian",
           },
           ...params,
@@ -413,7 +434,8 @@ export class PlatoAIService {
 
     const data = this.parseJsonObject(res);
     if (res.status !== 200) {
-      const msg = this.extractApiErrorMessage(data) ?? `${params.providerName} returned HTTP ${res.status}`;
+      const msg =
+        this.extractApiErrorMessage(data) ?? `${params.providerName} returned HTTP ${res.status}`;
       throw new Error(`${params.providerName} Error (${res.status}): ${msg}`);
     }
 
@@ -434,7 +456,9 @@ export class PlatoAIService {
     });
     const data = this.parseJsonObject(res);
     if (res.status !== 200) {
-      throw new Error(this.extractApiErrorMessage(data) ?? `Gemini rejected this key (HTTP ${res.status}).`);
+      throw new Error(
+        this.extractApiErrorMessage(data) ?? `Gemini rejected this key (HTTP ${res.status}).`,
+      );
     }
 
     const rawModels = Array.isArray(data?.models) ? data.models : [];
@@ -487,7 +511,9 @@ export class PlatoAIService {
     });
     const data = this.parseJsonObject(res);
     if (res.status !== 200) {
-      throw new Error(this.extractApiErrorMessage(data) ?? `${providerName} rejected this key (HTTP ${res.status}).`);
+      throw new Error(
+        this.extractApiErrorMessage(data) ?? `${providerName} rejected this key (HTTP ${res.status}).`,
+      );
     }
 
     const list = Array.isArray(data?.data) ? data.data : [];
@@ -508,7 +534,9 @@ export class PlatoAIService {
     });
     const data = this.parseJsonObject(res);
     if (res.status !== 200) {
-      throw new Error(this.extractApiErrorMessage(data) ?? `OpenRouter rejected this key (HTTP ${res.status}).`);
+      throw new Error(
+        this.extractApiErrorMessage(data) ?? `OpenRouter rejected this key (HTTP ${res.status}).`,
+      );
     }
 
     const list = Array.isArray(data?.data) ? data.data : [];

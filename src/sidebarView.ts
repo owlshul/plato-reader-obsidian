@@ -1,0 +1,398 @@
+import { Component, ItemView, MarkdownRenderer, Platform, WorkspaceLeaf } from "obsidian";
+import { SidebarEntry, SidebarSession } from "./types";
+
+export const PLATO_SIDEBAR_VIEW_TYPE = "plato-reader-sidebar";
+
+export interface SidebarCallbacks {
+  getSession: () => SidebarSession;
+  getHistory: () => SidebarSession[];
+  getActiveNoteTitle: () => string | null;
+  onNewSession: () => void;
+  onSelectHistorySession: (sessionId: string) => void;
+  onDeleteHistorySession: (sessionId: string) => void;
+  onClearHistory: () => void;
+  onSubmitChat: (promptText: string) => void;
+  onSimplifyEntry: (entryId: string) => void;
+  onOpenSettings: () => void;
+}
+
+function formatTimeAgo(ts: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return "just now";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+  return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+export class PlatoSidebarView extends ItemView {
+  private readonly callbacks: SidebarCallbacks;
+  private renderComponent: Component;
+  private showingHistory = false;
+
+  private noteBadgeEl!: HTMLSpanElement;
+  private historyBtnEl!: HTMLButtonElement;
+  private threadContainerEl!: HTMLDivElement;
+  private historyContainerEl!: HTMLDivElement;
+  private composerInputEl!: HTMLTextAreaElement;
+  private sendBtnEl!: HTMLButtonElement;
+
+  constructor(leaf: WorkspaceLeaf, callbacks: SidebarCallbacks) {
+    super(leaf);
+    this.callbacks = callbacks;
+    this.renderComponent = new Component();
+  }
+
+  getViewType(): string {
+    return PLATO_SIDEBAR_VIEW_TYPE;
+  }
+
+  getDisplayText(): string {
+    return "PlatoReader";
+  }
+
+  getIcon(): string {
+    return "book-open";
+  }
+
+  async onOpen(): Promise<void> {
+    this.renderComponent.load();
+    const container = this.contentEl;
+    container.empty();
+    container.addClass("plato-sidebar-root");
+    if (Platform.isMobile) {
+      container.addClass("is-mobile");
+    }
+
+    // Top Header
+    const header = container.createDiv({ cls: "plato-sidebar-header" });
+    const titleWrap = header.createDiv({ cls: "plato-sidebar-title-wrap" });
+    titleWrap.createSpan({ cls: "plato-sidebar-title", text: "PlatoReader" });
+    this.noteBadgeEl = titleWrap.createSpan({ cls: "plato-sidebar-note-badge" });
+
+    const headerBtns = header.createDiv({ cls: "plato-sidebar-header-actions" });
+
+    this.historyBtnEl = headerBtns.createEl("button", {
+      cls: "plato-action-btn",
+      text: "History",
+      attr: { type: "button", title: "View saved explanation & chat history" },
+    });
+    this.historyBtnEl.addEventListener("click", () => {
+      this.showingHistory = !this.showingHistory;
+      this.syncModeVisibility();
+      if (this.showingHistory) {
+        this.renderHistory();
+      }
+    });
+
+    const newBtn = headerBtns.createEl("button", {
+      cls: "plato-action-btn",
+      text: "+ New",
+      attr: { type: "button", title: "Start a new session" },
+    });
+    newBtn.addEventListener("click", () => {
+      this.showingHistory = false;
+      this.syncModeVisibility();
+      this.callbacks.onNewSession();
+    });
+
+    const settingsBtn = headerBtns.createEl("button", {
+      cls: "plato-action-btn",
+      text: "⚙",
+      attr: { type: "button", title: "PlatoReader settings", "aria-label": "Settings" },
+    });
+    settingsBtn.addEventListener("click", () => {
+      this.callbacks.onOpenSettings();
+    });
+
+    // Main Thread & History Containers
+    this.threadContainerEl = container.createDiv({ cls: "plato-sidebar-thread" });
+    this.historyContainerEl = container.createDiv({ cls: "plato-sidebar-history" });
+    this.historyContainerEl.style.display = "none";
+
+    // Bottom Chat Composer
+    const composer = container.createDiv({ cls: "plato-sidebar-composer" });
+    this.composerInputEl = composer.createEl("textarea", {
+      cls: "plato-sidebar-input",
+      attr: {
+        rows: "2",
+        placeholder: "Ask about the active note...",
+      },
+    });
+    this.composerInputEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !Platform.isMobile) {
+        e.preventDefault();
+        this.submitComposer();
+      }
+    });
+
+    const composerActions = composer.createDiv({ cls: "plato-sidebar-composer-actions" });
+    composerActions.createSpan({
+      cls: "plato-hint-text",
+      text: Platform.isMobile ? "Replies using active note" : "Enter to send · Reads active .md file",
+    });
+
+    this.sendBtnEl = composerActions.createEl("button", {
+      cls: "plato-action-btn is-primary",
+      text: "Ask",
+      attr: { type: "button" },
+    });
+    this.sendBtnEl.addEventListener("click", () => {
+      this.submitComposer();
+    });
+
+    this.refreshActiveNoteBadge();
+    await this.renderThread();
+  }
+
+  async onClose(): Promise<void> {
+    this.renderComponent.unload();
+  }
+
+  refreshActiveNoteBadge(): void {
+    if (!this.noteBadgeEl) return;
+    const noteTitle = this.callbacks.getActiveNoteTitle();
+    if (noteTitle) {
+      this.noteBadgeEl.setText(`• ${noteTitle}`);
+      this.noteBadgeEl.style.display = "inline";
+    } else {
+      this.noteBadgeEl.setText("");
+      this.noteBadgeEl.style.display = "none";
+    }
+  }
+
+  showThreadView(): void {
+    if (this.showingHistory) {
+      this.showingHistory = false;
+      this.syncModeVisibility();
+    }
+  }
+
+  private syncModeVisibility(): void {
+    if (!this.threadContainerEl || !this.historyContainerEl || !this.historyBtnEl) return;
+    this.threadContainerEl.style.display = this.showingHistory ? "none" : "flex";
+    this.historyContainerEl.style.display = this.showingHistory ? "flex" : "none";
+    this.historyBtnEl.toggleClass("is-primary", this.showingHistory);
+  }
+
+  private submitComposer(): void {
+    const val = this.composerInputEl.value.trim();
+    if (!val) {
+      this.composerInputEl.focus();
+      return;
+    }
+    this.composerInputEl.value = "";
+    this.showingHistory = false;
+    this.syncModeVisibility();
+    this.callbacks.onSubmitChat(val);
+  }
+
+  async renderThread(scrollToBottom = false): Promise<void> {
+    if (!this.threadContainerEl) return;
+    this.refreshActiveNoteBadge();
+
+    this.renderComponent.unload();
+    this.renderComponent = new Component();
+    this.renderComponent.load();
+
+    this.threadContainerEl.empty();
+    const session = this.callbacks.getSession();
+
+    if (session.entries.length === 0) {
+      const empty = this.threadContainerEl.createDiv({ cls: "plato-sidebar-empty" });
+      empty.createDiv({ cls: "plato-sidebar-empty-title", text: "Ready to explain" });
+      empty.createDiv({
+        cls: "plato-sidebar-empty-desc",
+        text: "Highlight any phrase in your Markdown note and click Explain — explanations stack here in order. Or ask a question below based on the opened note.",
+      });
+      return;
+    }
+
+    for (const entry of session.entries) {
+      await this.renderEntryCard(entry);
+    }
+
+    if (scrollToBottom) {
+      window.requestAnimationFrame(() => {
+        this.threadContainerEl.scrollTop = this.threadContainerEl.scrollHeight;
+      });
+    }
+  }
+
+  private async renderEntryCard(entry: SidebarEntry): Promise<void> {
+    const card = this.threadContainerEl.createDiv({
+      cls: `plato-sidebar-card is-${entry.kind}`,
+      attr: { "data-entry-id": entry.id },
+    });
+
+    if (entry.kind === "explain") {
+      const quoteBox = card.createDiv({
+        cls: "plato-quote-box is-clickable",
+        attr: { title: "Click quote to inspect note context sent to AI" },
+      });
+      quoteBox.setText(`“${entry.promptOrSelection}”`);
+
+      const drawer = card.createDiv({ cls: "plato-context-drawer" });
+      drawer.style.display = "none";
+
+      const drawerHeader = drawer.createDiv({ cls: "plato-context-drawer-header" });
+      const drawerTitle = drawerHeader.createDiv({ cls: "plato-context-drawer-title" });
+      const cleanCtx = entry.noteContext?.trim() ?? "";
+      drawerTitle.createSpan({
+        cls: `plato-context-dot ${cleanCtx ? "is-green" : "is-gray"}`,
+      });
+      const wordCount = cleanCtx ? cleanCtx.split(/\s+/).length : 0;
+      drawerTitle.createSpan({
+        text: cleanCtx
+          ? `(${wordCount} words from ${entry.sectionDisplay || entry.noteTitle})`
+          : "Highlighted text only",
+      });
+
+      if (cleanCtx) {
+        const copyCtxBtn = drawerHeader.createEl("button", {
+          cls: "plato-context-copy-btn",
+          text: "Copy",
+          attr: { type: "button" },
+        });
+        copyCtxBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          void navigator.clipboard.writeText(cleanCtx);
+          copyCtxBtn.setText("✓");
+          window.setTimeout(() => copyCtxBtn.setText("Copy"), 1000);
+        });
+      }
+
+      const drawerBody = drawer.createDiv({ cls: "plato-context-drawer-body" });
+      drawerBody.setText(cleanCtx || "Note context extraction was disabled.");
+
+      quoteBox.addEventListener("click", () => {
+        drawer.style.display = drawer.style.display === "none" ? "block" : "none";
+      });
+    } else {
+      const bubble = card.createDiv({ cls: "plato-doubt-query-bubble" });
+      bubble.setText(entry.promptOrSelection);
+    }
+
+    if (entry.error) {
+      card.createDiv({ cls: "plato-error-text plato-sidebar-answer", text: entry.error });
+      return;
+    }
+
+    if (!entry.answerMarkdown) {
+      const loading = card.createDiv({ cls: "plato-sidebar-loading" });
+      loading.createSpan({ cls: "plato-spinner-inline" });
+      loading.createSpan({
+        text: entry.kind === "explain" ? "Explaining..." : "Thinking...",
+      });
+      return;
+    }
+
+    const answerHost = card.createDiv({ cls: "plato-markdown-body plato-sidebar-answer" });
+    try {
+      await MarkdownRenderer.render(
+        this.app,
+        entry.answerMarkdown,
+        answerHost,
+        entry.sourcePath,
+        this.renderComponent,
+      );
+    } catch {
+      answerHost.setText(entry.answerMarkdown);
+    }
+
+    const metaRow = card.createDiv({ cls: "plato-sidebar-card-footer" });
+    const modelWrap = metaRow.createDiv({ cls: "plato-sidebar-model-wrap" });
+    modelWrap.createSpan({
+      cls: "plato-model-badge-text",
+      text: entry.modelDisplay.replace(/\s*\[Fallback\]$/, ""),
+    });
+    if (entry.isFallback) {
+      modelWrap.createSpan({ cls: "plato-fallback-tag", text: "Fallback" });
+    }
+
+    const btnRow = metaRow.createDiv({ cls: "plato-btn-group" });
+    const copyBtn = btnRow.createEl("button", {
+      cls: "plato-action-btn",
+      text: "Copy",
+      attr: { type: "button" },
+    });
+    copyBtn.addEventListener("click", () => {
+      void navigator.clipboard.writeText(entry.answerMarkdown);
+      copyBtn.setText("✓ Copied");
+      copyBtn.addClass("is-copied");
+      window.setTimeout(() => {
+        copyBtn.setText("Copy");
+        copyBtn.removeClass("is-copied");
+      }, 1200);
+    });
+
+    if (entry.kind === "explain") {
+      const simplerBtn = btnRow.createEl("button", {
+        cls: "plato-action-btn",
+        text: "Simpler",
+        attr: { type: "button" },
+      });
+      simplerBtn.addEventListener("click", () => {
+        this.callbacks.onSimplifyEntry(entry.id);
+      });
+    }
+  }
+
+  renderHistory(): void {
+    if (!this.historyContainerEl) return;
+    this.historyContainerEl.empty();
+
+    const topBar = this.historyContainerEl.createDiv({ cls: "plato-history-topbar" });
+    topBar.createSpan({ cls: "plato-history-heading", text: "Saved History" });
+
+    const history = this.callbacks.getHistory();
+    if (history.length > 0) {
+      const clearBtn = topBar.createEl("button", {
+        cls: "plato-action-btn",
+        text: "Clear all",
+        attr: { type: "button" },
+      });
+      clearBtn.addEventListener("click", () => {
+        this.callbacks.onClearHistory();
+        this.renderHistory();
+      });
+    }
+
+    if (history.length === 0) {
+      this.historyContainerEl.createDiv({
+        cls: "plato-sidebar-empty-desc",
+        text: "No saved sessions yet. Explanations and sidebar chats appear here automatically.",
+      });
+      return;
+    }
+
+    const list = this.historyContainerEl.createDiv({ cls: "plato-history-list" });
+    for (const sess of history) {
+      const row = list.createDiv({ cls: "plato-history-item" });
+      const info = row.createDiv({ cls: "plato-history-info" });
+      info.createDiv({ cls: "plato-history-title", text: sess.title || "Untitled session" });
+      info.createDiv({
+        cls: "plato-history-meta",
+        text: `${sess.noteTitle || "Note"} · ${sess.entries.length} item${
+          sess.entries.length === 1 ? "" : "s"
+        } · ${formatTimeAgo(sess.updatedAt)}`,
+      });
+
+      info.addEventListener("click", () => {
+        this.showingHistory = false;
+        this.syncModeVisibility();
+        this.callbacks.onSelectHistorySession(sess.id);
+      });
+
+      const delBtn = row.createEl("button", {
+        cls: "plato-history-delete-btn",
+        text: "✕",
+        attr: { type: "button", title: "Delete session" },
+      });
+      delBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.callbacks.onDeleteHistorySession(sess.id);
+        this.renderHistory();
+      });
+    }
+  }
+}

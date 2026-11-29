@@ -115,12 +115,52 @@ test("PlatoAIService explain calls primary provider and falls back on failure", 
   assert.equal(calls[0], "https://api.groq.com/openai/v1/chat/completions");
   assert.equal(calls[1], "https://openrouter.ai/api/v1/chat/completions");
   assert.equal(result.text, "Plain explanation from fallback.");
-  assert.equal(result.fallbackUsed, "OpenRouter (Claude, DeepSeek, etc.) (deepseek/deepseek-r1-0528)");
+  assert.equal(result.fallbackUsed, "OpenRouter (deepseek/deepseek-r1-0528)");
   assert.ok(result.modelDisplay.includes("[Fallback]"));
+});
+
+test("PlatoAIService follows multi-step modelChain hierarchy in exact order", async () => {
+  const settings = createDefaultSettings();
+  settings.apiKeys.groq = "g-key";
+  settings.apiKeys.gemini = "gem-key";
+  settings.apiKeys.openrouter = "or-key";
+  settings.modelChain = [
+    { provider: "groq", model: "openai/gpt-oss-120b" },
+    { provider: "gemini", model: "gemini-2.5-flash" },
+    { provider: "openrouter", model: "deepseek/deepseek-r1-0528" },
+  ];
+
+  const calls: string[] = [];
+  const service = new PlatoAIService(async (req) => {
+    calls.push(req.url);
+    if (req.url.includes("groq.com") || req.url.includes("generativelanguage")) {
+      return { status: 500, json: { error: { message: "Down" } }, text: "Down" };
+    }
+    return {
+      status: 200,
+      json: { choices: [{ message: { content: "Answered by #3 in hierarchy." } }] },
+      text: "",
+    };
+  });
+
+  const res = await service.chatInSidebar({
+    message: "Summarize the argument",
+    noteTitle: "Plato",
+    noteContext: "Note: Plato\n\nSocrates argues justice is harmony.",
+    recentEntries: [],
+    settings,
+  });
+
+  assert.equal(calls.length, 3);
+  assert.ok(calls[0].includes("groq.com"));
+  assert.ok(calls[1].includes("generativelanguage"));
+  assert.ok(calls[2].includes("openrouter.ai"));
+  assert.equal(res.text, "Answered by #3 in hierarchy.");
 });
 
 test("PlatoAIService supports Gemini request and doubt follow-up", async () => {
   const settings = createDefaultSettings();
+  settings.modelChain = [{ provider: "gemini", model: "gemini-2.5-flash" }];
   settings.selectedProvider = "gemini";
   settings.fallbackProvider = null;
   settings.apiKeys.gemini = "gem-test-key";

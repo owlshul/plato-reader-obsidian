@@ -5,11 +5,16 @@ import { ExplanationPopover } from "./explanationPopover";
 import { FloatingExplainPill, SelectionAnchorRect } from "./floatingPill";
 import { importFromPlatoReaderDesktop } from "./platoConfigImporter";
 import { PlatoReaderSettingTab } from "./settingsTab";
+import { PLATO_SIDEBAR_VIEW_TYPE, PlatoSidebarView } from "./sidebarView";
 import {
   DoubtTurn,
   PROVIDERS,
   PlatoReaderSettings,
+  SidebarEntry,
+  SidebarSession,
+  buildChainFromLegacyFields,
   createDefaultSettings,
+  syncLegacyFieldsFromChain,
 } from "./types";
 
 interface CapturedSelection {
@@ -24,7 +29,7 @@ interface CapturedSelection {
   anchor?: SelectionAnchorRect;
 }
 
-interface ActiveSessionState {
+interface ActivePopoverState {
   mode: "explain" | "quickAsk";
   selection: string;
   noteTitle: string;
@@ -36,6 +41,10 @@ interface ActiveSessionState {
   anchor?: SelectionAnchorRect;
 }
 
+function makeId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 export default class PlatoReaderPlugin extends Plugin {
   settings: PlatoReaderSettings = createDefaultSettings();
   aiService!: PlatoAIService;
@@ -44,8 +53,10 @@ export default class PlatoReaderPlugin extends Plugin {
   private popover!: ExplanationPopover;
   private pillTimer: number | null = null;
   private pendingSelection: CapturedSelection | null = null;
-  private activeSession: ActiveSessionState | null = null;
+  private activePopover: ActivePopoverState | null = null;
+  private lastMarkdownFile: TFile | null = null;
   private requestCounter = 0;
+  private currentSession: SidebarSession = this.createEmptySession();
 
   async onload(): Promise<void> {
     await this.loadSettings();
@@ -65,38 +76,81 @@ export default class PlatoReaderPlugin extends Plugin {
       };
     });
 
+    this.registerView(PLATO_SIDEBAR_VIEW_TYPE, (leaf) => {
+      return new PlatoSidebarView(leaf, {
+        getSession: () => this.currentSession,
+        getHistory: () => this.settings.history,
+        getActiveNoteTitle: () => this.getTargetMarkdownFile()?.basename ?? null,
+        onNewSession: () => {
+          this.currentSession = this.createEmptySession();
+          void this.refreshOpenSidebars(false);
+        },
+        onSelectHistorySession: (sessionId) => {
+          const found = this.settings.history.find((s) => s.id === sessionId);
+          if (!found) return;
+          this.currentSession = {
+            ...found,
+            entries: found.entries.map((e) => ({ ...e })),
+          };
+          void this.refreshOpenSidebars(true);
+        },
+        onDeleteHistorySession: (sessionId) => {
+          this.settings.history = this.settings.history.filter((s) => s.id !== sessionId);
+          void this.saveSettings();
+        },
+        onClearHistory: () => {
+          this.settings.history = [];
+          void this.saveSettings();
+        },
+        onSubmitChat: (promptText) => {
+          void this.runSidebarChat(promptText);
+        },
+        onSimplifyEntry: (entryId) => {
+          void this.simplifySidebarEntry(entryId);
+        },
+        onOpenSettings: () => {
+          this.openPluginSettings();
+        },
+      });
+    });
+
     this.pill = new FloatingExplainPill(() => {
       const captured = this.captureActiveSelection() ?? this.pendingSelection;
       if (captured) {
-        void this.runExplain(captured, false);
+        void this.handleExplainTrigger(captured);
       }
     });
 
     this.popover = new ExplanationPopover(this.app, this.settings.defaultPinned, {
       onRequestSimpler: () => {
-        if (!this.activeSession) return;
-        if (this.activeSession.mode === "quickAsk") {
-          void this.runQuickAsk(this.activeSession.selection);
+        if (!this.activePopover) return;
+        if (this.activePopover.mode === "quickAsk") {
+          void this.runQuickAsk(this.activePopover.selection);
           return;
         }
         const captured: CapturedSelection = {
-          text: this.activeSession.selection,
-          noteTitle: this.activeSession.noteTitle,
-          sourcePath: this.activeSession.sourcePath,
-          noteText: this.activeSession.noteContext ?? "",
-          anchor: this.activeSession.anchor,
+          text: this.activePopover.selection,
+          noteTitle: this.activePopover.noteTitle,
+          sourcePath: this.activePopover.sourcePath,
+          noteText: this.activePopover.noteContext ?? "",
+          anchor: this.activePopover.anchor,
         };
-        void this.runExplain(captured, true, this.activeSession.noteContext, this.activeSession.sectionDisplay);
+        void this.runExplainInPopover(
+          captured,
+          true,
+          this.activePopover.noteContext,
+          this.activePopover.sectionDisplay,
+        );
       },
       onSubmitDoubt: async (doubtText: string) => {
-        if (!this.activeSession) {
+        if (!this.activePopover) {
           throw new Error("No active explanation context found.");
         }
         const res = await this.aiService.answerDoubt({
-          selection: this.activeSession.selection,
-          pageContext: this.activeSession.noteContext,
-          previousExplanation: this.activeSession.explanationMarkdown,
-          doubtHistory: this.activeSession.doubtHistory,
+          selection: this.activePopover.selection,
+          pageContext: this.activePopover.noteContext,
+          previousExplanation: this.activePopover.explanationMarkdown,
+          doubtHistory: this.activePopover.doubtHistory,
           doubt: doubtText,
           settings: this.settings,
         });
@@ -104,7 +158,7 @@ export default class PlatoReaderPlugin extends Plugin {
         if (res.fallbackUsed) {
           answer += `\n\n*(Answered via fallback: ${res.fallbackUsed})*`;
         }
-        this.activeSession.doubtHistory.push({ question: doubtText, answer });
+        this.activePopover.doubtHistory.push({ question: doubtText, answer });
         return answer;
       },
       onSubmitQuickQuestion: (questionText: string) => {
@@ -117,10 +171,12 @@ export default class PlatoReaderPlugin extends Plugin {
 
     this.addSettingTab(new PlatoReaderSettingTab(this.app, this));
 
-    this.addRibbonIcon("book-open", "PlatoReader: Explain selection / Quick Ask", () => {
+    this.addRibbonIcon("book-open", "PlatoReader: Explain / Open Sidebar", () => {
       const captured = this.captureActiveSelection();
       if (captured) {
-        void this.runExplain(captured, false);
+        void this.handleExplainTrigger(captured);
+      } else if (this.settings.displayMode === "sidebar") {
+        void this.openSidebar();
       } else {
         this.openQuickAsk();
       }
@@ -132,7 +188,9 @@ export default class PlatoReaderPlugin extends Plugin {
       callback: () => {
         const captured = this.captureActiveSelection();
         if (captured) {
-          void this.runExplain(captured, false);
+          void this.handleExplainTrigger(captured);
+        } else if (this.settings.displayMode === "sidebar") {
+          void this.openSidebar();
         } else {
           this.openQuickAsk();
         }
@@ -140,10 +198,22 @@ export default class PlatoReaderPlugin extends Plugin {
     });
 
     this.addCommand({
+      id: "open-sidebar",
+      name: "Open PlatoReader Sidebar",
+      callback: () => {
+        void this.openSidebar();
+      },
+    });
+
+    this.addCommand({
       id: "quick-ask",
       name: "Quick Ask",
       callback: () => {
-        this.openQuickAsk();
+        if (this.settings.displayMode === "sidebar") {
+          void this.openSidebar();
+        } else {
+          this.openQuickAsk();
+        }
       },
     });
 
@@ -158,19 +228,18 @@ export default class PlatoReaderPlugin extends Plugin {
             .onClick(() => {
               const captured = this.captureActiveSelection();
               if (captured) {
-                void this.runExplain(captured, false);
+                void this.handleExplainTrigger(captured);
               }
             });
         });
       }),
     );
 
-    // Selection monitoring across Editor (Live Preview / Source), Reading View, and iPad touch handles
     const scheduleEvaluation = () => this.scheduleSelectionCheck();
 
     this.registerDomEvent(document, "mouseup", (e: MouseEvent) => {
       if (this.pill.containsTarget(e.target)) return;
-      if ((e.target as HTMLElement | null)?.closest(".plato-popover")) return;
+      if ((e.target as HTMLElement | null)?.closest(".plato-popover, .plato-sidebar-root")) return;
       scheduleEvaluation();
     });
 
@@ -179,14 +248,14 @@ export default class PlatoReaderPlugin extends Plugin {
       "touchend",
       (e: TouchEvent) => {
         if (this.pill.containsTarget(e.target)) return;
-        if ((e.target as HTMLElement | null)?.closest(".plato-popover")) return;
+        if ((e.target as HTMLElement | null)?.closest(".plato-popover, .plato-sidebar-root")) return;
         scheduleEvaluation();
       },
       { passive: true },
     );
 
     this.registerDomEvent(document, "keyup", (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement | null)?.closest(".plato-popover")) return;
+      if ((e.target as HTMLElement | null)?.closest(".plato-popover, .plato-sidebar-root")) return;
       if (e.shiftKey || e.key === "Shift" || e.metaKey || e.ctrlKey) {
         scheduleEvaluation();
       } else if (e.key === "Escape") {
@@ -199,13 +268,12 @@ export default class PlatoReaderPlugin extends Plugin {
       if (sel && sel.anchorNode) {
         const anchorEl =
           sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode.parentElement;
-        if (anchorEl?.closest(".plato-popover, .plato-floating-pill")) {
+        if (anchorEl?.closest(".plato-popover, .plato-floating-pill, .plato-sidebar-root")) {
           return;
         }
       }
 
       if (!sel || sel.isCollapsed || !sel.toString().trim()) {
-        // Defer check slightly so CM6 internal DOM updates don't flicker the pill
         window.setTimeout(() => {
           if (!this.captureActiveSelection()) {
             this.hidePill();
@@ -214,7 +282,6 @@ export default class PlatoReaderPlugin extends Plugin {
         return;
       }
 
-      // On iPad/touch, dragging selection handles updates selection via selectionchange
       if (this.isTouchDevice()) {
         scheduleEvaluation();
       }
@@ -232,10 +299,28 @@ export default class PlatoReaderPlugin extends Plugin {
     );
 
     this.registerEvent(
-      this.app.workspace.on("active-leaf-change", () => {
+      this.app.workspace.on("active-leaf-change", (leaf) => {
         this.hidePill();
+        if (leaf?.view instanceof MarkdownView && leaf.view.file) {
+          this.lastMarkdownFile = leaf.view.file;
+          this.updateSidebarNoteBadges();
+        }
       }),
     );
+
+    this.registerEvent(
+      this.app.workspace.on("file-open", (file) => {
+        if (file && file.extension === "md") {
+          this.lastMarkdownFile = file;
+          this.updateSidebarNoteBadges();
+        }
+      }),
+    );
+
+    const activeMd = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (activeMd?.file) {
+      this.lastMarkdownFile = activeMd.file;
+    }
   }
 
   onunload(): void {
@@ -263,7 +348,14 @@ export default class PlatoReaderPlugin extends Plugin {
       apiKeys: { ...defaults.apiKeys, ...(loaded?.apiKeys ?? {}) },
       selectedModels: { ...defaults.selectedModels, ...(loaded?.selectedModels ?? {}) },
       cachedModels: { ...defaults.cachedModels, ...(loaded?.cachedModels ?? {}) },
+      history: Array.isArray(loaded?.history) ? loaded.history : [],
     };
+
+    if (!Array.isArray(loaded?.modelChain) || loaded.modelChain.length === 0) {
+      this.settings.modelChain = buildChainFromLegacyFields(this.settings);
+    } else {
+      syncLegacyFieldsFromChain(this.settings);
+    }
 
     if (!hasAnyConfiguredKey(this.settings)) {
       const imported = importFromPlatoReaderDesktop(this.settings, {
@@ -279,15 +371,105 @@ export default class PlatoReaderPlugin extends Plugin {
     await this.saveData(this.settings);
   }
 
-  private clearPillTimer(): void {
-    if (this.pillTimer !== null) {
-      window.clearTimeout(this.pillTimer);
-      this.pillTimer = null;
+  async openSidebar(): Promise<PlatoSidebarView | null> {
+    const { workspace } = this.app;
+    let leaf = workspace.getLeavesOfType(PLATO_SIDEBAR_VIEW_TYPE)[0];
+    if (!leaf) {
+      const rightLeaf = workspace.getRightLeaf(false);
+      leaf = rightLeaf ?? workspace.getLeaf("split");
+      await leaf.setViewState({ type: PLATO_SIDEBAR_VIEW_TYPE, active: true });
+    }
+    workspace.revealLeaf(leaf);
+    if (leaf.view instanceof PlatoSidebarView) {
+      leaf.view.showThreadView();
+      leaf.view.refreshActiveNoteBadge();
+      return leaf.view;
+    }
+    return null;
+  }
+
+  private updateSidebarNoteBadges(): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(PLATO_SIDEBAR_VIEW_TYPE)) {
+      if (leaf.view instanceof PlatoSidebarView) {
+        leaf.view.refreshActiveNoteBadge();
+      }
+    }
+  }
+
+  private async refreshOpenSidebars(scrollToBottom: boolean): Promise<void> {
+    for (const leaf of this.app.workspace.getLeavesOfType(PLATO_SIDEBAR_VIEW_TYPE)) {
+      if (leaf.view instanceof PlatoSidebarView) {
+        await leaf.view.renderThread(scrollToBottom);
+      }
+    }
+  }
+
+  private createEmptySession(): SidebarSession {
+    return {
+      id: makeId(),
+      title: "",
+      noteTitle: this.getTargetMarkdownFile()?.basename ?? "Note",
+      sourcePath: this.getTargetMarkdownFile()?.path ?? "",
+      updatedAt: Date.now(),
+      entries: [],
+    };
+  }
+
+  private async persistCurrentSession(): Promise<void> {
+    if (this.currentSession.entries.length === 0) return;
+    if (!this.currentSession.title) {
+      const first = this.currentSession.entries[0];
+      this.currentSession.title = first.promptOrSelection.slice(0, 72);
+    }
+    this.currentSession.updatedAt = Date.now();
+
+    const snapshot: SidebarSession = {
+      ...this.currentSession,
+      entries: this.currentSession.entries.map((e) => ({ ...e })),
+    };
+
+    const existingIdx = this.settings.history.findIndex((s) => s.id === snapshot.id);
+    if (existingIdx !== -1) {
+      this.settings.history.splice(existingIdx, 1);
+    }
+    this.settings.history.unshift(snapshot);
+    if (this.settings.history.length > 50) {
+      this.settings.history = this.settings.history.slice(0, 50);
+    }
+    await this.saveSettings();
+  }
+
+  private getTargetMarkdownFile(): TFile | null {
+    const activeView = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (activeView?.file) {
+      this.lastMarkdownFile = activeView.file;
+      return activeView.file;
+    }
+    const activeFile = this.app.workspace.getActiveFile();
+    if (activeFile && activeFile.extension === "md") {
+      this.lastMarkdownFile = activeFile;
+      return activeFile;
+    }
+    return this.lastMarkdownFile;
+  }
+
+  private async handleExplainTrigger(captured: CapturedSelection): Promise<void> {
+    if (this.settings.displayMode === "sidebar") {
+      await this.runExplainInSidebar(captured);
+    } else {
+      await this.runExplainInPopover(captured, false);
     }
   }
 
   private isTouchDevice(): boolean {
     return Platform.isMobile || Boolean(window.matchMedia?.("(pointer: coarse)")?.matches);
+  }
+
+  private clearPillTimer(): void {
+    if (this.pillTimer !== null) {
+      window.clearTimeout(this.pillTimer);
+      this.pillTimer = null;
+    }
   }
 
   private scheduleSelectionCheck(): void {
@@ -315,17 +497,17 @@ export default class PlatoReaderPlugin extends Plugin {
     const view = this.app.workspace.getActiveViewOfType(MarkdownView);
     if (!view || !view.file) return null;
 
-    // Ignore selections inside the PlatoReader popover itself
     const domSel = window.getSelection();
     if (domSel && domSel.anchorNode) {
       const anchorEl =
         domSel.anchorNode instanceof Element ? domSel.anchorNode : domSel.anchorNode.parentElement;
-      if (anchorEl?.closest(".plato-popover, .plato-floating-pill")) {
+      if (anchorEl?.closest(".plato-popover, .plato-floating-pill, .plato-sidebar-root")) {
         return null;
       }
     }
 
     const file = view.file;
+    this.lastMarkdownFile = file;
     const mode = view.getMode();
 
     if (mode === "source") {
@@ -363,7 +545,6 @@ export default class PlatoReaderPlugin extends Plugin {
       };
     }
 
-    // Reading View ("preview")
     if (!domSel || domSel.isCollapsed) return null;
     const text = domSel.toString().trim();
     if (!text) return null;
@@ -381,7 +562,7 @@ export default class PlatoReaderPlugin extends Plugin {
       text,
       noteTitle: file.basename,
       sourcePath: file.path,
-      noteText: "", // Loaded asynchronously via vault.cachedRead if empty
+      noteText: "",
       anchor,
     };
   }
@@ -415,7 +596,9 @@ export default class PlatoReaderPlugin extends Plugin {
     endOffset: number,
   ): SelectionAnchorRect | null {
     const cm = (view.editor as unknown as {
-      cm?: { coordsAtPos?: (pos: number) => { left: number; right: number; top: number; bottom: number } | null };
+      cm?: {
+        coordsAtPos?: (pos: number) => { left: number; right: number; top: number; bottom: number } | null;
+      };
     }).cm;
     if (!cm?.coordsAtPos) return null;
 
@@ -433,7 +616,196 @@ export default class PlatoReaderPlugin extends Plugin {
     };
   }
 
-  private async runExplain(
+  private async resolveContextForSelection(
+    captured: CapturedSelection,
+    precomputedContext?: string | null,
+    precomputedSectionDisplay?: string,
+  ): Promise<{ noteContext: string | null; sectionDisplay: string }> {
+    if (!this.settings.enableNoteContext) {
+      return { noteContext: null, sectionDisplay: precomputedSectionDisplay ?? "Note" };
+    }
+    if (precomputedContext !== undefined) {
+      return {
+        noteContext: precomputedContext,
+        sectionDisplay: precomputedSectionDisplay ?? "Note",
+      };
+    }
+
+    let rawText = captured.noteText;
+    if (!rawText && captured.sourcePath) {
+      const abstractFile = this.app.vault.getAbstractFileByPath(captured.sourcePath);
+      if (abstractFile instanceof TFile) {
+        rawText = await this.app.vault.cachedRead(abstractFile);
+      }
+    }
+    if (!rawText) {
+      return { noteContext: null, sectionDisplay: precomputedSectionDisplay ?? "Note" };
+    }
+
+    const ctx = extractNoteContext({
+      noteTitle: captured.noteTitle,
+      noteText: rawText,
+      selection: captured.text,
+      startOffset: captured.startOffset,
+      endOffset: captured.endOffset,
+      startLine: captured.startLine,
+      endLine: captured.endLine,
+      maxContextChars: this.settings.maxContextChars,
+    });
+    return { noteContext: ctx.contextText, sectionDisplay: ctx.sectionDisplay };
+  }
+
+  private async runExplainInSidebar(captured: CapturedSelection): Promise<void> {
+    this.hidePill();
+
+    if (!hasAnyConfiguredKey(this.settings)) {
+      new Notice("PlatoReader: No API key configured. Opening settings...");
+      this.openPluginSettings();
+      return;
+    }
+
+    await this.openSidebar();
+    const { noteContext, sectionDisplay } = await this.resolveContextForSelection(captured);
+
+    const entry: SidebarEntry = {
+      id: makeId(),
+      kind: "explain",
+      createdAt: Date.now(),
+      promptOrSelection: captured.text,
+      noteTitle: captured.noteTitle,
+      sourcePath: captured.sourcePath,
+      sectionDisplay,
+      noteContext,
+      answerMarkdown: "",
+      modelDisplay: "",
+      isFallback: false,
+    };
+
+    if (this.currentSession.entries.length === 0) {
+      this.currentSession.noteTitle = captured.noteTitle;
+      this.currentSession.sourcePath = captured.sourcePath;
+      this.currentSession.title = captured.text.slice(0, 72);
+    }
+    this.currentSession.entries.push(entry);
+    await this.refreshOpenSidebars(true);
+
+    try {
+      const result = await this.aiService.explain({
+        selection: captured.text,
+        pageContext: noteContext,
+        noteTitle: captured.noteTitle,
+        simpler: false,
+        settings: this.settings,
+      });
+      entry.answerMarkdown = result.text;
+      entry.modelDisplay = result.modelDisplay;
+      entry.isFallback = result.fallbackUsed !== null;
+      await this.persistCurrentSession();
+    } catch (err) {
+      entry.error = err instanceof Error ? err.message : String(err);
+    }
+    await this.refreshOpenSidebars(true);
+  }
+
+  private async simplifySidebarEntry(entryId: string): Promise<void> {
+    const entry = this.currentSession.entries.find((e) => e.id === entryId);
+    if (!entry) return;
+
+    entry.answerMarkdown = "";
+    entry.error = undefined;
+    await this.refreshOpenSidebars(false);
+
+    try {
+      const result = await this.aiService.explain({
+        selection: entry.promptOrSelection,
+        pageContext: entry.noteContext,
+        noteTitle: entry.noteTitle,
+        simpler: true,
+        settings: this.settings,
+      });
+      entry.answerMarkdown = result.text;
+      entry.modelDisplay = result.modelDisplay;
+      entry.isFallback = result.fallbackUsed !== null;
+      await this.persistCurrentSession();
+    } catch (err) {
+      entry.error = err instanceof Error ? err.message : String(err);
+    }
+    await this.refreshOpenSidebars(false);
+  }
+
+  private async runSidebarChat(promptText: string): Promise<void> {
+    if (!hasAnyConfiguredKey(this.settings)) {
+      new Notice("PlatoReader: No API key configured. Opening settings...");
+      this.openPluginSettings();
+      return;
+    }
+
+    const file = this.getTargetMarkdownFile();
+    const noteTitle = file?.basename ?? "Note";
+    const sourcePath = file?.path ?? "";
+
+    let noteContext: string | null = null;
+    if (this.settings.enableNoteContext && file) {
+      const rawText = await this.readCurrentFileText(file);
+      if (rawText.trim()) {
+        const limit = Math.max(this.settings.maxContextChars, 6000);
+        noteContext =
+          rawText.length <= limit ? rawText.trim() : `${rawText.slice(0, limit).trim()}\n…`;
+      }
+    }
+
+    const priorEntries = [...this.currentSession.entries];
+    const entry: SidebarEntry = {
+      id: makeId(),
+      kind: "chat",
+      createdAt: Date.now(),
+      promptOrSelection: promptText,
+      noteTitle,
+      sourcePath,
+      sectionDisplay: noteTitle,
+      noteContext,
+      answerMarkdown: "",
+      modelDisplay: "",
+      isFallback: false,
+    };
+
+    if (this.currentSession.entries.length === 0) {
+      this.currentSession.noteTitle = noteTitle;
+      this.currentSession.sourcePath = sourcePath;
+      this.currentSession.title = promptText.slice(0, 72);
+    }
+    this.currentSession.entries.push(entry);
+    await this.refreshOpenSidebars(true);
+
+    try {
+      const result = await this.aiService.chatInSidebar({
+        message: promptText,
+        noteTitle,
+        noteContext,
+        recentEntries: priorEntries,
+        settings: this.settings,
+      });
+      entry.answerMarkdown = result.text;
+      entry.modelDisplay = result.modelDisplay;
+      entry.isFallback = result.fallbackUsed !== null;
+      await this.persistCurrentSession();
+    } catch (err) {
+      entry.error = err instanceof Error ? err.message : String(err);
+    }
+    await this.refreshOpenSidebars(true);
+  }
+
+  private async readCurrentFileText(file: TFile): Promise<string> {
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      const view = leaf.view;
+      if (view instanceof MarkdownView && view.file?.path === file.path && view.getMode() === "source") {
+        return view.editor.getValue();
+      }
+    }
+    return this.app.vault.cachedRead(file);
+  }
+
+  private async runExplainInPopover(
     captured: CapturedSelection,
     simpler: boolean,
     precomputedContext?: string | null,
@@ -451,40 +823,18 @@ export default class PlatoReaderPlugin extends Plugin {
     this.popover.showLoading({
       selection: captured.text,
       noteTitle: captured.noteTitle,
-      sectionDisplay: precomputedSectionDisplay ?? (captured.startLine ? `Line ${captured.startLine}` : undefined),
+      sectionDisplay:
+        precomputedSectionDisplay ?? (captured.startLine ? `Line ${captured.startLine}` : undefined),
       status: this.settings.enableNoteContext ? "Reading note context..." : "Explaining...",
       anchor: captured.anchor,
     });
 
     try {
-      let noteContext: string | null = precomputedContext ?? null;
-      let sectionDisplay = precomputedSectionDisplay ?? "Note";
-
-      if (this.settings.enableNoteContext && precomputedContext === undefined) {
-        let rawText = captured.noteText;
-        if (!rawText && captured.sourcePath) {
-          const abstractFile = this.app.vault.getAbstractFileByPath(captured.sourcePath);
-          if (abstractFile instanceof TFile) {
-            rawText = await this.app.vault.cachedRead(abstractFile);
-          }
-        }
-        if (rawText) {
-          const ctx = extractNoteContext({
-            noteTitle: captured.noteTitle,
-            noteText: rawText,
-            selection: captured.text,
-            startOffset: captured.startOffset,
-            endOffset: captured.endOffset,
-            startLine: captured.startLine,
-            endLine: captured.endLine,
-            maxContextChars: this.settings.maxContextChars,
-          });
-          noteContext = ctx.contextText;
-          sectionDisplay = ctx.sectionDisplay;
-        }
-      } else if (!this.settings.enableNoteContext) {
-        noteContext = null;
-      }
+      const { noteContext, sectionDisplay } = await this.resolveContextForSelection(
+        captured,
+        precomputedContext,
+        precomputedSectionDisplay,
+      );
 
       if (reqId !== this.requestCounter) return;
       this.popover.updateStatus(simpler ? "Simplifying..." : "Explaining...");
@@ -499,7 +849,7 @@ export default class PlatoReaderPlugin extends Plugin {
 
       if (reqId !== this.requestCounter) return;
 
-      this.activeSession = {
+      this.activePopover = {
         mode: "explain",
         selection: captured.text,
         noteTitle: captured.noteTitle,
@@ -537,9 +887,11 @@ export default class PlatoReaderPlugin extends Plugin {
     }
 
     const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-    const provider = this.settings.selectedProvider;
-    const model = this.settings.selectedModels[provider] || PROVIDERS[provider].defaultModel;
-    const modelDisplay = `${PROVIDERS[provider].shortDisplayName} • ${model}`;
+    const primary = this.settings.modelChain[0] ?? {
+      provider: this.settings.selectedProvider,
+      model: PROVIDERS[this.settings.selectedProvider].defaultModel,
+    };
+    const modelDisplay = `${PROVIDERS[primary.provider].shortDisplayName} • ${primary.model}`;
 
     this.popover.showQuickAsk({
       modelDisplay,
@@ -555,9 +907,9 @@ export default class PlatoReaderPlugin extends Plugin {
     }
 
     const reqId = ++this.requestCounter;
-    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-    const noteTitle = view?.file?.basename ?? "Quick Ask";
-    const sourcePath = view?.file?.path ?? "";
+    const file = this.getTargetMarkdownFile();
+    const noteTitle = file?.basename ?? "Quick Ask";
+    const sourcePath = file?.path ?? "";
 
     this.popover.showLoading({
       selection: questionText,
@@ -567,11 +919,8 @@ export default class PlatoReaderPlugin extends Plugin {
 
     try {
       let noteContext: string | null = null;
-      if (this.settings.enableNoteContext && view?.file) {
-        const rawText =
-          view.getMode() === "source"
-            ? view.editor.getValue()
-            : await this.app.vault.cachedRead(view.file);
+      if (this.settings.enableNoteContext && file) {
+        const rawText = await this.readCurrentFileText(file);
         if (rawText.trim()) {
           noteContext = rawText.slice(0, this.settings.maxContextChars);
         }
@@ -584,7 +933,7 @@ export default class PlatoReaderPlugin extends Plugin {
       });
       if (reqId !== this.requestCounter) return;
 
-      this.activeSession = {
+      this.activePopover = {
         mode: "quickAsk",
         selection: questionText,
         noteTitle,
@@ -598,7 +947,7 @@ export default class PlatoReaderPlugin extends Plugin {
       await this.popover.showExplanation({
         selection: questionText,
         noteTitle: "Quick Ask",
-        sectionDisplay: view?.file?.basename,
+        sectionDisplay: file?.basename,
         sourcePath,
         modelDisplay: result.modelDisplay,
         isFallback: result.fallbackUsed !== null,

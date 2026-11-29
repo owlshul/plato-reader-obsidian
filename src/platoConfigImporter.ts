@@ -1,4 +1,11 @@
-import { AIProvider, ModelInfo, PROVIDER_ORDER, PlatoReaderSettings } from "./types";
+import {
+  AIProvider,
+  ModelInfo,
+  PROVIDER_ORDER,
+  PlatoReaderSettings,
+  buildChainFromLegacyFields,
+  syncLegacyFieldsFromChain,
+} from "./types";
 
 interface PlatoDesktopConfig {
   selectedProvider?: string;
@@ -144,6 +151,9 @@ export function importFromPlatoReaderDesktop(
     }
 
     if (!configPath && importedKeys.length === 0) return null;
+
+    settings.modelChain = buildChainFromLegacyFields(settings);
+    syncLegacyFieldsFromChain(settings);
 
     return {
       importedKeys,

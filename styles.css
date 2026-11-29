@@ -533,3 +533,378 @@
   }
 }
 
+/* ============================================================================
+   PlatoReader Sidebar Mode (Stacked Explanations + Note Chat + History)
+   ============================================================================ */
+
+.plato-sidebar-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 0 !important;
+  overflow: hidden;
+  background: var(--background-primary);
+}
+
+.plato-sidebar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  flex-shrink: 0;
+}
+
+.plato-sidebar-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.plato-sidebar-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-normal);
+  flex-shrink: 0;
+}
+
+.plato-sidebar-note-badge {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.plato-sidebar-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.plato-sidebar-thread {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+}
+
+.plato-sidebar-empty {
+  margin: auto 0;
+  padding: 18px 12px;
+  text-align: center;
+}
+
+.plato-sidebar-empty-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-normal);
+  margin-bottom: 6px;
+}
+
+.plato-sidebar-empty-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.plato-sidebar-card {
+  display: flex;
+  flex-direction: column;
+  padding: 10px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--background-primary-alt, var(--background-secondary));
+}
+
+.plato-sidebar-card .plato-quote-box {
+  margin-bottom: 8px;
+}
+
+.plato-sidebar-card .plato-doubt-query-bubble {
+  margin-bottom: 8px;
+}
+
+.plato-sidebar-answer {
+  font-size: 13px;
+  line-height: 1.55;
+  user-select: text;
+}
+
+.plato-sidebar-loading {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  padding: 4px 0;
+}
+
+.plato-sidebar-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--background-modifier-border);
+}
+
+.plato-sidebar-model-wrap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.plato-sidebar-model-wrap .plato-model-badge-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.plato-sidebar-composer {
+  flex-shrink: 0;
+  padding: 10px 12px;
+  border-top: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.plato-sidebar-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 52px;
+  max-height: 140px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  color: var(--text-normal);
+  font-family: var(--font-interface);
+  font-size: 13px;
+  line-height: 1.45;
+  padding: 8px 10px;
+  border-radius: 7px;
+  outline: none;
+}
+
+.plato-sidebar-input:focus {
+  border-color: #0a84ff;
+}
+
+.plato-sidebar-root.is-mobile .plato-sidebar-input {
+  font-size: 16px;
+}
+
+.plato-sidebar-composer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* History Panel */
+.plato-sidebar-history {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+
+.plato-history-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.plato-history-heading {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+
+.plato-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plato-history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 7px;
+  background: var(--background-secondary);
+}
+
+.plato-history-info {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.plato-history-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-normal);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.plato-history-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.plato-history-delete-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 12px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.plato-history-delete-btn:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-error, #d32f2f);
+}
+
+/* ============================================================================
+   Settings: Fallback Hierarchy Line
+   ============================================================================ */
+
+.plato-chain-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 8px 0 10px 8px;
+  padding-left: 16px;
+  border-left: 2px solid var(--background-modifier-border);
+}
+
+.plato-chain-row {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--background-secondary);
+}
+
+.plato-chain-row::before {
+  content: "";
+  position: absolute;
+  left: -21px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--interactive-accent);
+  border: 2px solid var(--background-primary);
+}
+
+.plato-chain-step {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  min-width: 78px;
+}
+
+.plato-chain-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 220px;
+}
+
+.plato-chain-select {
+  min-width: 125px;
+}
+
+.plato-chain-model-select {
+  flex: 1;
+  min-width: 160px;
+  max-width: 260px;
+}
+
+.plato-chain-custom-input {
+  min-width: 170px;
+  flex: 1;
+}
+
+.plato-chain-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.plato-chain-icon-btn {
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+  color: var(--text-normal);
+  font-size: 11.5px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.plato-chain-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.plato-chain-icon-btn.is-danger:hover:not(:disabled) {
+  color: var(--text-error, #d32f2f);
+}
+
+.plato-chain-add-bar {
+  margin: 0 0 16px 8px;
+}
+
+.plato-advanced-prompts {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--background-secondary-alt, transparent);
+}
+
+.plato-advanced-prompts > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+  padding: 4px 0;
+}
+
+
