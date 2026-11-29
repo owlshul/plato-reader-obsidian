@@ -53,6 +53,7 @@ export default class PlatoReaderPlugin extends Plugin {
   private popover!: ExplanationPopover;
   private pillTimer: number | null = null;
   private pendingSelection: CapturedSelection | null = null;
+  private sidebarFocusedSelection: CapturedSelection | null = null;
   private activePopover: ActivePopoverState | null = null;
   private lastMarkdownFile: TFile | null = null;
   private requestCounter = 0;
@@ -81,6 +82,19 @@ export default class PlatoReaderPlugin extends Plugin {
         getSession: () => this.currentSession,
         getHistory: () => this.settings.history,
         getActiveNoteTitle: () => this.getTargetMarkdownFile()?.basename ?? null,
+        getFocusedSelection: () => {
+          if (!this.sidebarFocusedSelection) return null;
+          const s = this.sidebarFocusedSelection;
+          const lineLabel = s.startLine
+            ? s.endLine && s.endLine !== s.startLine
+              ? `Lines ${s.startLine}–${s.endLine}`
+              : `Line ${s.startLine}`
+            : undefined;
+          return { text: s.text, sectionDisplay: lineLabel };
+        },
+        onClearFocusedSelection: () => {
+          this.sidebarFocusedSelection = null;
+        },
         onNewSession: () => {
           this.currentSession = this.createEmptySession();
           void this.refreshOpenSidebars(false);
@@ -396,6 +410,14 @@ export default class PlatoReaderPlugin extends Plugin {
     }
   }
 
+  private refreshSidebarFocusChips(): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(PLATO_SIDEBAR_VIEW_TYPE)) {
+      if (leaf.view instanceof PlatoSidebarView) {
+        leaf.view.refreshFocusedSelection();
+      }
+    }
+  }
+
   private async refreshOpenSidebars(scrollToBottom: boolean): Promise<void> {
     for (const leaf of this.app.workspace.getLeavesOfType(PLATO_SIDEBAR_VIEW_TYPE)) {
       if (leaf.view instanceof PlatoSidebarView) {
@@ -473,6 +495,12 @@ export default class PlatoReaderPlugin extends Plugin {
   }
 
   private scheduleSelectionCheck(): void {
+    const immediate = this.captureActiveSelection();
+    if (immediate) {
+      this.sidebarFocusedSelection = immediate;
+      this.refreshSidebarFocusChips();
+    }
+
     if (!this.settings.enableFloatingPill) {
       this.hidePill();
       return;
@@ -486,7 +514,13 @@ export default class PlatoReaderPlugin extends Plugin {
       const captured = this.captureActiveSelection();
       if (captured && captured.anchor) {
         this.pendingSelection = captured;
-        this.pill.show(captured.anchor, this.isTouchDevice());
+        this.sidebarFocusedSelection = captured;
+        this.refreshSidebarFocusChips();
+        this.pill.show(
+          captured.anchor,
+          this.isTouchDevice(),
+          this.popover.getBoundingRect(),
+        );
       } else {
         this.hidePill();
       }
@@ -740,17 +774,28 @@ export default class PlatoReaderPlugin extends Plugin {
       return;
     }
 
+    const focused = this.sidebarFocusedSelection;
+    if (focused) {
+      this.sidebarFocusedSelection = null;
+      this.refreshSidebarFocusChips();
+    }
+
     const file = this.getTargetMarkdownFile();
-    const noteTitle = file?.basename ?? "Note";
-    const sourcePath = file?.path ?? "";
+    const noteTitle = focused?.noteTitle || file?.basename || "Note";
+    const sourcePath = focused?.sourcePath || file?.path || "";
 
     let noteContext: string | null = null;
-    if (this.settings.enableNoteContext && file) {
-      const rawText = await this.readCurrentFileText(file);
-      if (rawText.trim()) {
-        const limit = Math.max(this.settings.maxContextChars, 6000);
-        noteContext =
-          rawText.length <= limit ? rawText.trim() : `${rawText.slice(0, limit).trim()}\n…`;
+    if (this.settings.enableNoteContext) {
+      if (focused) {
+        const resolved = await this.resolveContextForSelection(focused);
+        noteContext = resolved.noteContext;
+      } else if (file) {
+        const rawText = await this.readCurrentFileText(file);
+        if (rawText.trim()) {
+          const limit = Math.max(this.settings.maxContextChars, 6000);
+          noteContext =
+            rawText.length <= limit ? rawText.trim() : `${rawText.slice(0, limit).trim()}\n…`;
+        }
       }
     }
 
@@ -760,6 +805,7 @@ export default class PlatoReaderPlugin extends Plugin {
       kind: "chat",
       createdAt: Date.now(),
       promptOrSelection: promptText,
+      focusedSelection: focused?.text,
       noteTitle,
       sourcePath,
       sectionDisplay: noteTitle,
@@ -772,7 +818,7 @@ export default class PlatoReaderPlugin extends Plugin {
     if (this.currentSession.entries.length === 0) {
       this.currentSession.noteTitle = noteTitle;
       this.currentSession.sourcePath = sourcePath;
-      this.currentSession.title = promptText.slice(0, 72);
+      this.currentSession.title = (focused?.text || promptText).slice(0, 72);
     }
     this.currentSession.entries.push(entry);
     await this.refreshOpenSidebars(true);
@@ -782,6 +828,7 @@ export default class PlatoReaderPlugin extends Plugin {
         message: promptText,
         noteTitle,
         noteContext,
+        focusedSelection: focused?.text,
         recentEntries: priorEntries,
         settings: this.settings,
       });

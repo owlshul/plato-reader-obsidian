@@ -3,10 +3,17 @@ import { SidebarEntry, SidebarSession } from "./types";
 
 export const PLATO_SIDEBAR_VIEW_TYPE = "plato-reader-sidebar";
 
+export interface SidebarFocusedSelection {
+  text: string;
+  sectionDisplay?: string;
+}
+
 export interface SidebarCallbacks {
   getSession: () => SidebarSession;
   getHistory: () => SidebarSession[];
   getActiveNoteTitle: () => string | null;
+  getFocusedSelection: () => SidebarFocusedSelection | null;
+  onClearFocusedSelection: () => void;
   onNewSession: () => void;
   onSelectHistorySession: (sessionId: string) => void;
   onDeleteHistorySession: (sessionId: string) => void;
@@ -33,6 +40,9 @@ export class PlatoSidebarView extends ItemView {
   private historyBtnEl!: HTMLButtonElement;
   private threadContainerEl!: HTMLDivElement;
   private historyContainerEl!: HTMLDivElement;
+  private focusChipEl!: HTMLDivElement;
+  private focusChipLabelEl!: HTMLSpanElement;
+  private focusChipTextEl!: HTMLDivElement;
   private composerInputEl!: HTMLTextAreaElement;
   private sendBtnEl!: HTMLButtonElement;
 
@@ -111,11 +121,30 @@ export class PlatoSidebarView extends ItemView {
 
     // Bottom Chat Composer
     const composer = container.createDiv({ cls: "plato-sidebar-composer" });
+
+    // Live Focused Selection Chip (updates automatically as user highlights text in the .md file)
+    this.focusChipEl = composer.createDiv({ cls: "plato-sidebar-focus-chip" });
+    this.focusChipEl.style.display = "none";
+
+    const focusHeader = this.focusChipEl.createDiv({ cls: "plato-sidebar-focus-header" });
+    this.focusChipLabelEl = focusHeader.createSpan({ cls: "plato-sidebar-focus-label" });
+    const clearFocusBtn = focusHeader.createEl("button", {
+      cls: "plato-sidebar-focus-clear",
+      text: "✕",
+      attr: { type: "button", title: "Clear focused line" },
+    });
+    clearFocusBtn.addEventListener("click", () => {
+      this.callbacks.onClearFocusedSelection();
+      this.refreshFocusedSelection();
+    });
+
+    this.focusChipTextEl = this.focusChipEl.createDiv({ cls: "plato-sidebar-focus-text" });
+
     this.composerInputEl = composer.createEl("textarea", {
       cls: "plato-sidebar-input",
       attr: {
         rows: "2",
-        placeholder: "Ask about the active note...",
+        placeholder: "Ask about the selected line or active note...",
       },
     });
     this.composerInputEl.addEventListener("keydown", (e) => {
@@ -141,6 +170,7 @@ export class PlatoSidebarView extends ItemView {
     });
 
     this.refreshActiveNoteBadge();
+    this.refreshFocusedSelection();
     await this.renderThread();
   }
 
@@ -157,6 +187,28 @@ export class PlatoSidebarView extends ItemView {
     } else {
       this.noteBadgeEl.setText("");
       this.noteBadgeEl.style.display = "none";
+    }
+  }
+
+  refreshFocusedSelection(): void {
+    if (!this.focusChipEl) return;
+    const focused = this.callbacks.getFocusedSelection();
+    if (!focused || !focused.text.trim()) {
+      this.focusChipEl.style.display = "none";
+      if (this.composerInputEl) {
+        this.composerInputEl.placeholder = "Ask about the active note...";
+      }
+      return;
+    }
+
+    const label = focused.sectionDisplay
+      ? `Selected (${focused.sectionDisplay})`
+      : "Selected line";
+    this.focusChipLabelEl.setText(label);
+    this.focusChipTextEl.setText(`“${focused.text}”`);
+    this.focusChipEl.style.display = "flex";
+    if (this.composerInputEl) {
+      this.composerInputEl.placeholder = "Ask a question about this selected line...";
     }
   }
 
@@ -268,6 +320,10 @@ export class PlatoSidebarView extends ItemView {
         drawer.style.display = drawer.style.display === "none" ? "block" : "none";
       });
     } else {
+      if (entry.focusedSelection) {
+        const ref = card.createDiv({ cls: "plato-chat-focus-ref" });
+        ref.setText(`Re: “${entry.focusedSelection}”`);
+      }
       const bubble = card.createDiv({ cls: "plato-doubt-query-bubble" });
       bubble.setText(entry.promptOrSelection);
     }

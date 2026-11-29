@@ -176,6 +176,7 @@ export class PlatoAIService {
     message: string;
     noteTitle: string;
     noteContext: string | null;
+    focusedSelection?: string | null;
     recentEntries: SidebarEntry[];
     settings: PlatoReaderSettings;
   }): Promise<ExplainResult> {
@@ -189,12 +190,17 @@ export class PlatoAIService {
       );
     }
 
+    if (params.focusedSelection && params.focusedSelection.trim().length > 0) {
+      parts.push(`Focused / Selected Line in Note:\n"""${params.focusedSelection.trim()}"""`);
+    }
+
     const recent = params.recentEntries.filter((e) => !e.error && e.answerMarkdown.trim()).slice(-6);
     if (recent.length > 0) {
       const threadText = recent
         .map((e) => {
           const prefix = e.kind === "explain" ? "Highlighted Passage" : "User";
-          return `${prefix}: ${e.promptOrSelection}\nAssistant: ${e.answerMarkdown}`;
+          const focusNote = e.focusedSelection ? ` (regarding "${e.focusedSelection}")` : "";
+          return `${prefix}${focusNote}: ${e.promptOrSelection}\nAssistant: ${e.answerMarkdown}`;
         })
         .join("\n\n");
       parts.push(`Recent Sidebar Thread:\n${threadText}`);

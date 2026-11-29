@@ -18,6 +18,7 @@ export class ExplanationPopover {
   private readonly pinBtn: HTMLButtonElement;
   private readonly closeBtn: HTMLButtonElement;
   private readonly bodyEl: HTMLDivElement;
+  private readonly resizeHandleEl: HTMLDivElement;
 
   private renderComponent: Component;
   private isPinned: boolean;
@@ -27,10 +28,16 @@ export class ExplanationPopover {
   private currentNoteContext = "";
   private currentSourcePath = "";
 
-  // Drag state (mouse + touch)
+  // Drag & resize state (mouse + touch)
   private dragActive = false;
   private dragOffsetX = 0;
   private dragOffsetY = 0;
+
+  private resizeActive = false;
+  private resizeStartX = 0;
+  private resizeStartY = 0;
+  private resizeStartW = 0;
+  private resizeStartH = 0;
 
   private readonly onDocMouseMove: (e: MouseEvent) => void;
   private readonly onDocMouseUp: () => void;
@@ -102,8 +109,15 @@ export class ExplanationPopover {
     this.bodyEl = document.createElement("div");
     this.bodyEl.className = "plato-popover-body";
 
+    // Touch + mouse resize grip in bottom-right corner
+    this.resizeHandleEl = document.createElement("div");
+    this.resizeHandleEl.className = "plato-popover-resize-handle";
+    this.resizeHandleEl.setAttribute("aria-label", "Resize popup");
+    this.resizeHandleEl.setAttribute("title", "Drag to resize");
+
     this.root.appendChild(this.headerEl);
     this.root.appendChild(this.bodyEl);
+    this.root.appendChild(this.resizeHandleEl);
     document.body.appendChild(this.root);
 
     this.updatePinAppearance();
@@ -118,31 +132,58 @@ export class ExplanationPopover {
 
     const moveDrag = (clientX: number, clientY: number) => {
       if (!this.dragActive) return;
-      const vv = window.visualViewport;
-      const vw = vv?.width ?? window.innerWidth;
-      const vh = vv?.height ?? window.innerHeight;
+      const { width: vw, height: vh, offsetTop } = this.getViewportBounds();
       const width = this.root.offsetWidth || 480;
       const height = this.root.offsetHeight || 320;
       const x = Math.max(8, Math.min(clientX - this.dragOffsetX, vw - width - 8));
-      const y = Math.max(8, Math.min(clientY - this.dragOffsetY, vh - height - 8));
+      const y = Math.max(offsetTop + 8, Math.min(clientY - this.dragOffsetY, offsetTop + vh - height - 8));
       this.root.style.left = `${Math.round(x)}px`;
       this.root.style.top = `${Math.round(y)}px`;
     };
 
-    const endDrag = () => {
-      if (!this.dragActive) return;
-      this.dragActive = false;
-      this.root.classList.remove("is-dragging");
+    const startResize = (clientX: number, clientY: number) => {
+      this.resizeActive = true;
+      const rect = this.root.getBoundingClientRect();
+      this.resizeStartX = clientX;
+      this.resizeStartY = clientY;
+      this.resizeStartW = rect.width;
+      this.resizeStartH = rect.height;
+      this.root.classList.add("is-resizing");
     };
 
-    // Mouse drag
+    const moveResize = (clientX: number, clientY: number) => {
+      if (!this.resizeActive) return;
+      const { width: vw, height: vh, offsetTop } = this.getViewportBounds();
+      const rect = this.root.getBoundingClientRect();
+      const minW = Platform.isMobile ? 280 : 340;
+      const minH = 210;
+      const maxW = Math.max(minW, vw - rect.left - 8);
+      const maxH = Math.max(minH, offsetTop + vh - rect.top - 8);
+
+      const nextW = Math.max(minW, Math.min(this.resizeStartW + (clientX - this.resizeStartX), maxW));
+      const nextH = Math.max(minH, Math.min(this.resizeStartH + (clientY - this.resizeStartY), maxH));
+      this.root.style.width = `${Math.round(nextW)}px`;
+      this.root.style.height = `${Math.round(nextH)}px`;
+    };
+
+    const endInteractions = () => {
+      if (this.dragActive) {
+        this.dragActive = false;
+        this.root.classList.remove("is-dragging");
+      }
+      if (this.resizeActive) {
+        this.resizeActive = false;
+        this.root.classList.remove("is-resizing");
+      }
+    };
+
+    // Header drag (mouse & touch)
     this.headerEl.addEventListener("mousedown", (e) => {
       if ((e.target as HTMLElement).closest("button")) return;
       startDrag(e.clientX, e.clientY);
       e.preventDefault();
     });
 
-    // Touch drag (iPad)
     this.headerEl.addEventListener(
       "touchstart",
       (e) => {
@@ -154,17 +195,40 @@ export class ExplanationPopover {
       { passive: true },
     );
 
-    this.onDocMouseMove = (e: MouseEvent) => moveDrag(e.clientX, e.clientY);
-    this.onDocMouseUp = () => endDrag();
+    // Corner resize (mouse & touch)
+    this.resizeHandleEl.addEventListener("mousedown", (e) => {
+      startResize(e.clientX, e.clientY);
+      e.preventDefault();
+      e.stopPropagation();
+    });
+
+    this.resizeHandleEl.addEventListener(
+      "touchstart",
+      (e) => {
+        const touch = e.touches[0];
+        if (!touch) return;
+        startResize(touch.clientX, touch.clientY);
+        e.preventDefault();
+        e.stopPropagation();
+      },
+      { passive: false },
+    );
+
+    this.onDocMouseMove = (e: MouseEvent) => {
+      if (this.dragActive) moveDrag(e.clientX, e.clientY);
+      if (this.resizeActive) moveResize(e.clientX, e.clientY);
+    };
+    this.onDocMouseUp = () => endInteractions();
 
     this.onDocTouchMove = (e: TouchEvent) => {
-      if (!this.dragActive) return;
+      if (!this.dragActive && !this.resizeActive) return;
       const touch = e.touches[0];
       if (!touch) return;
       e.preventDefault();
-      moveDrag(touch.clientX, touch.clientY);
+      if (this.dragActive) moveDrag(touch.clientX, touch.clientY);
+      if (this.resizeActive) moveResize(touch.clientX, touch.clientY);
     };
-    this.onDocTouchEnd = () => endDrag();
+    this.onDocTouchEnd = () => endInteractions();
 
     this.onDocPointerDown = (e: Event) => {
       if (!this.isOpen || this.isPinned) return;
@@ -199,6 +263,12 @@ export class ExplanationPopover {
     window.addEventListener("resize", this.onViewportChange);
   }
 
+  getBoundingRect(): SelectionAnchorRect | null {
+    if (!this.isOpen) return null;
+    const r = this.root.getBoundingClientRect();
+    return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+  }
+
   setDefaultPinned(pinned: boolean): void {
     this.isPinned = pinned;
     this.updatePinAppearance();
@@ -216,6 +286,7 @@ export class ExplanationPopover {
   private clampToViewport(): void {
     const { width: vw, height: vh, offsetTop } = this.getViewportBounds();
     this.root.style.maxHeight = `${Math.max(200, Math.round(vh - 20))}px`;
+    this.root.style.maxWidth = `${Math.max(280, Math.round(vw - 16))}px`;
     const rect = this.root.getBoundingClientRect();
     const w = rect.width || Math.min(490, vw - 20);
     const h = rect.height || Math.min(360, vh - 20);
@@ -348,7 +419,6 @@ export class ExplanationPopover {
     this.resetRenderComponent();
     this.bodyEl.empty();
 
-    // 1. Clickable Quote Box -> toggles Context Drawer
     const quoteBox = this.bodyEl.createDiv({
       cls: "plato-quote-box is-clickable",
       attr: { title: "Tap quote to inspect note context sent to AI" },
@@ -397,7 +467,6 @@ export class ExplanationPopover {
       drawer.style.display = drawer.style.display === "none" ? "block" : "none";
     });
 
-    // 2. Scrollable Markdown Explanation + Model Attribution + Doubt Thread
     const scrollArea = this.bodyEl.createDiv({ cls: "plato-explanation-scroll" });
     const explanationHost = scrollArea.createDiv({ cls: "plato-markdown-body" });
     await this.renderMarkdownInto(explanationHost, params.explanationMarkdown);
@@ -411,7 +480,6 @@ export class ExplanationPopover {
 
     const doubtThread = scrollArea.createDiv({ cls: "plato-doubt-thread" });
 
-    // 3. Expandable Follow-up Doubt Bar
     const doubtBar = this.bodyEl.createDiv({ cls: "plato-doubt-bar" });
     doubtBar.style.display = "none";
 
@@ -466,7 +534,6 @@ export class ExplanationPopover {
       window.setTimeout(() => this.clampToViewport(), 250);
     });
 
-    // 4. Bottom Action Bar
     const bottomBar = this.bodyEl.createDiv({ cls: "plato-bottom-bar" });
     const btnGroup = bottomBar.createDiv({ cls: "plato-btn-group" });
 

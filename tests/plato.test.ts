@@ -199,25 +199,68 @@ test("importFromPlatoReaderDesktop imports configured settings on host", () => {
   }
 });
 
-test("computePillPosition places pill above on desktop and below on iPad/touch", () => {
-  const rect = { left: 200, right: 320, top: 180, bottom: 204 };
+test("computePillPosition clears iPad native edit menu and avoids open popover", () => {
+  const rect = { left: 100, right: 200, top: 330, bottom: 355 };
   const desktop = computePillPosition({
     rect,
     viewportWidth: 1024,
     viewportHeight: 768,
     pillWidth: 86,
     pillHeight: 28,
-    preferBelow: false,
+    preferClearOfNativeMenu: false,
   });
   assert.ok(desktop.y < rect.top);
 
   const ipad = computePillPosition({
     rect,
-    viewportWidth: 1024,
-    viewportHeight: 768,
+    viewportWidth: 768,
+    viewportHeight: 1024,
     pillWidth: 96,
     pillHeight: 34,
-    preferBelow: true,
+    preferClearOfNativeMenu: true,
   });
-  assert.ok(ipad.y > rect.bottom);
+  // Must leave at least 60px clearance below rect.bottom so Apple's ~52px bar fits without overlap
+  assert.ok(ipad.y >= rect.bottom + 60);
+
+  // If popover occupies space below, flip cleanly above with 60px clearance
+  const ipadAvoidPopover = computePillPosition({
+    rect,
+    viewportWidth: 768,
+    viewportHeight: 1024,
+    pillWidth: 96,
+    pillHeight: 34,
+    preferClearOfNativeMenu: true,
+    avoidRect: { left: 40, right: 400, top: 390, bottom: 720 },
+  });
+  assert.ok(ipadAvoidPopover.y + 34 <= rect.top - 60);
+});
+
+test("PlatoAIService chatInSidebar includes focusedSelection along with noteContext", async () => {
+  const settings = createDefaultSettings();
+  settings.modelChain = [{ provider: "groq", model: "openai/gpt-oss-120b" }];
+  settings.apiKeys.groq = "g-key";
+
+  let sentBody = "";
+  const service = new PlatoAIService(async (req) => {
+    sentBody = req.body ?? "";
+    return {
+      status: 200,
+      json: { choices: [{ message: { content: "Reification means treating social constructs as natural." } }] },
+      text: "",
+    };
+  });
+
+  const res = await service.chatInSidebar({
+    message: "Why does Cox use this word?",
+    noteTitle: "QA Critical Theory",
+    noteContext: "Problem-solving theory reifies existing structures.",
+    focusedSelection: "reifies",
+    recentEntries: [],
+    settings,
+  });
+
+  assert.ok(sentBody.includes("Focused / Selected Line in Note"));
+  assert.ok(sentBody.includes("reifies"));
+  assert.ok(sentBody.includes("Problem-solving theory reifies existing structures."));
+  assert.ok(res.text.includes("Reification"));
 });
