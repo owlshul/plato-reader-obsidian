@@ -1,0 +1,563 @@
+import {
+  AIProvider,
+  DEFAULT_DOUBT_SYSTEM_PROMPT,
+  DEFAULT_MODELS,
+  DEFAULT_QUICK_ASK_SYSTEM_PROMPT,
+  DoubtTurn,
+  ModelInfo,
+  PROMPT_PRESETS,
+  PROVIDERS,
+  PROVIDER_ORDER,
+  PlatoReaderSettings,
+} from "./types";
+
+export interface HttpResponseData {
+  status: number;
+  json: unknown;
+  text: string;
+}
+
+export type HttpRequester = (params: {
+  url: string;
+  method: "GET" | "POST";
+  headers?: Record<string, string>;
+  body?: string;
+}) => Promise<HttpResponseData>;
+
+export interface ExplainResult {
+  text: string;
+  modelDisplay: string;
+  fallbackUsed: string | null;
+}
+
+export function resolveActivePrompts(
+  settings: PlatoReaderSettings,
+  simpler = false,
+): { systemPrompt: string; template: string } {
+  if (simpler) {
+    const simplerPreset = PROMPT_PRESETS[1];
+    return {
+      systemPrompt: settings.simplerSystemPrompt.trim() || simplerPreset.systemPrompt,
+      template: settings.simplerPromptTemplate.trim() || simplerPreset.template,
+    };
+  }
+
+  if (settings.activePresetId === "custom") {
+    const fallbackPreset = PROMPT_PRESETS[0];
+    return {
+      systemPrompt: settings.customSystemPrompt.trim() || fallbackPreset.systemPrompt,
+      template: settings.customPromptTemplate.trim() || fallbackPreset.template,
+    };
+  }
+
+  const preset = PROMPT_PRESETS.find((p) => p.id === settings.activePresetId) ?? PROMPT_PRESETS[0];
+  return {
+    systemPrompt: preset.systemPrompt,
+    template: preset.template,
+  };
+}
+
+export function renderPromptTemplate(
+  template: string,
+  vars: { selection: string; pageContext: string | null; noteTitle?: string },
+): string {
+  const cleanContext =
+    vars.pageContext && vars.pageContext.trim().length > 0
+      ? vars.pageContext.trim()
+      : "[Note context extraction was disabled or unavailable]";
+
+  return template
+    .replace(/\{selection\}/g, vars.selection)
+    .replace(/\{page_context\}/g, cleanContext)
+    .replace(/\{note_context\}/g, cleanContext)
+    .replace(/\{note_title\}/g, vars.noteTitle ?? "Note");
+}
+
+export function getEffectiveKey(settings: PlatoReaderSettings, provider: AIProvider): string {
+  return (settings.apiKeys[provider] ?? "").trim();
+}
+
+export function getCandidateModels(settings: PlatoReaderSettings, provider: AIProvider): string[] {
+  const models: string[] = [];
+  const pushUnique = (id?: string) => {
+    const trimmed = id?.trim();
+    if (trimmed && !models.includes(trimmed)) {
+      models.push(trimmed);
+    }
+  };
+
+  pushUnique(settings.selectedModels[provider]);
+  if (settings.fallbackProvider === provider) {
+    pushUnique(settings.fallbackModel);
+  }
+  pushUnique(PROVIDERS[provider].defaultModel);
+  for (const m of settings.cachedModels[provider] ?? []) {
+    pushUnique(m.id);
+  }
+  for (const m of DEFAULT_MODELS[provider] ?? []) {
+    pushUnique(m.id);
+  }
+  return models;
+}
+
+export function hasAnyConfiguredKey(settings: PlatoReaderSettings): boolean {
+  return PROVIDER_ORDER.some((p) => getEffectiveKey(settings, p).length > 0);
+}
+
+export class PlatoAIService {
+  private readonly requester: HttpRequester;
+
+  constructor(requester: HttpRequester) {
+    this.requester = requester;
+  }
+
+  async explain(params: {
+    selection: string;
+    pageContext: string | null;
+    noteTitle?: string;
+    simpler?: boolean;
+    settings: PlatoReaderSettings;
+  }): Promise<ExplainResult> {
+    const { systemPrompt, template } = resolveActivePrompts(params.settings, Boolean(params.simpler));
+    const userPrompt = renderPromptTemplate(template, {
+      selection: params.selection,
+      pageContext: params.pageContext,
+      noteTitle: params.noteTitle,
+    });
+
+    return this.executeWithFallback({
+      settings: params.settings,
+      systemPrompt,
+      userPrompt,
+    });
+  }
+
+  async answerDoubt(params: {
+    selection: string;
+    pageContext: string | null;
+    previousExplanation: string;
+    doubtHistory: DoubtTurn[];
+    doubt: string;
+    settings: PlatoReaderSettings;
+  }): Promise<ExplainResult> {
+    const systemPrompt =
+      params.settings.doubtSystemPrompt.trim() || DEFAULT_DOUBT_SYSTEM_PROMPT;
+    const cleanContext = params.pageContext?.trim() ?? "";
+
+    let userPrompt = `Original Passage / Topic:\n"""${params.selection}"""\n\nPrevious Explanation:\n"""${params.previousExplanation}"""`;
+    if (cleanContext.length > 0) {
+      userPrompt += `\n\nSurrounding Note Context:\n"""${cleanContext}"""`;
+    }
+    if (params.doubtHistory.length > 0) {
+      const recent = params.doubtHistory.slice(-4);
+      const historyText = recent
+        .map((turn) => `Q: ${turn.question}\nA: ${turn.answer}`)
+        .join("\n\n");
+      userPrompt += `\n\nEarlier Follow-Up Discussion:\n${historyText}`;
+    }
+    userPrompt += `\n\nReader's Doubt / Cross-Question:\n"""${params.doubt}"""\n\nAnswer the reader's doubt directly, combining your intelligence and context:`;
+
+    return this.executeWithFallback({
+      settings: params.settings,
+      systemPrompt,
+      userPrompt,
+    });
+  }
+
+  async askDirectQuestion(params: {
+    question: string;
+    noteContext?: string | null;
+    settings: PlatoReaderSettings;
+  }): Promise<ExplainResult> {
+    const systemPrompt =
+      params.settings.quickAskSystemPrompt.trim() || DEFAULT_QUICK_ASK_SYSTEM_PROMPT;
+    const ctx = params.noteContext?.trim() ?? "";
+    let userPrompt = `User Input / Question:\n"""${params.question}"""`;
+    if (ctx.length > 0) {
+      userPrompt += `\n\nActive Note Context (use if relevant):\n"""${ctx}"""`;
+    }
+    userPrompt += `\n\nRespond directly and clearly:`;
+
+    return this.executeWithFallback({
+      settings: params.settings,
+      systemPrompt,
+      userPrompt,
+    });
+  }
+
+  async fetchModels(provider: AIProvider, apiKey: string): Promise<ModelInfo[]> {
+    const cleanKey = apiKey.trim();
+    if (!cleanKey) {
+      throw new Error(`No API key configured for ${PROVIDERS[provider].displayName}.`);
+    }
+
+    switch (provider) {
+      case "gemini":
+        return this.fetchGeminiModels(cleanKey);
+      case "groq":
+        return this.fetchOpenAIStyleModels(
+          "https://api.groq.com/openai/v1/models",
+          cleanKey,
+          "Groq",
+          (item) => {
+            const id = String(item.id ?? "");
+            if (!id || id.startsWith("whisper")) return null;
+            return {
+              id,
+              name: id.replace(/\//g, " • "),
+              contextLength: typeof item.context_window === "number" ? item.context_window : undefined,
+            };
+          },
+        );
+      case "openrouter":
+        return this.fetchOpenRouterModels(cleanKey);
+      case "openai":
+        return this.fetchOpenAIStyleModels(
+          "https://api.openai.com/v1/models",
+          cleanKey,
+          "OpenAI",
+          (item) => {
+            const id = String(item.id ?? "");
+            if (!id || (!id.startsWith("gpt-") && !id.startsWith("o1") && !id.startsWith("o3") && !id.startsWith("o4"))) {
+              return null;
+            }
+            return { id, name: id };
+          },
+        );
+    }
+  }
+
+  private async executeWithFallback(params: {
+    settings: PlatoReaderSettings;
+    systemPrompt: string;
+    userPrompt: string;
+  }): Promise<ExplainResult> {
+    const { settings, systemPrompt, userPrompt } = params;
+    const candidates: Array<{ provider: AIProvider; model: string; key: string; isPrimary: boolean }> = [];
+
+    const addCandidate = (provider: AIProvider, model: string, key: string, isPrimary: boolean) => {
+      if (!key) return;
+      if (!candidates.some((c) => c.provider === provider && c.model === model)) {
+        candidates.push({ provider, model, key, isPrimary });
+      }
+    };
+
+    const primaryProvider = settings.selectedProvider;
+    const primaryKey = getEffectiveKey(settings, primaryProvider);
+    const primaryModel = settings.selectedModels[primaryProvider] || PROVIDERS[primaryProvider].defaultModel;
+    if (primaryKey) {
+      addCandidate(primaryProvider, primaryModel, primaryKey, true);
+    }
+
+    const fbProvider = settings.fallbackProvider;
+    if (fbProvider && fbProvider !== primaryProvider) {
+      const fbKey = getEffectiveKey(settings, fbProvider);
+      if (fbKey) {
+        const fbModel = settings.fallbackModel?.trim() || settings.selectedModels[fbProvider] || PROVIDERS[fbProvider].defaultModel;
+        addCandidate(fbProvider, fbModel, fbKey, candidates.length === 0);
+        for (const m of getCandidateModels(settings, fbProvider)) {
+          addCandidate(fbProvider, m, fbKey, false);
+        }
+      }
+    }
+
+    for (const provider of PROVIDER_ORDER) {
+      if (provider === primaryProvider || provider === fbProvider) continue;
+      const key = getEffectiveKey(settings, provider);
+      if (!key) continue;
+      for (const m of getCandidateModels(settings, provider)) {
+        addCandidate(provider, m, key, candidates.length === 0);
+      }
+    }
+
+    if (candidates.length === 0) {
+      throw new Error(
+        `No API key configured for ${PROVIDERS[primaryProvider].displayName} or any fallback provider. Open PlatoReader plugin settings to add or import keys.`,
+      );
+    }
+
+    let firstError: Error | null = null;
+    for (const candidate of candidates) {
+      try {
+        const text = await this.callProvider({
+          provider: candidate.provider,
+          model: candidate.model,
+          apiKey: candidate.key,
+          systemPrompt,
+          userPrompt,
+          temperature: settings.temperature,
+        });
+        const baseDisplay = `${PROVIDERS[candidate.provider].shortDisplayName} • ${candidate.model}`;
+        return {
+          text,
+          modelDisplay: candidate.isPrimary ? baseDisplay : `${baseDisplay} [Fallback]`,
+          fallbackUsed: candidate.isPrimary
+            ? null
+            : `${PROVIDERS[candidate.provider].displayName} (${candidate.model})`,
+        };
+      } catch (err) {
+        if (!firstError) {
+          firstError = err instanceof Error ? err : new Error(String(err));
+        }
+      }
+    }
+
+    throw firstError ?? new Error("All configured AI providers failed.");
+  }
+
+  private async callProvider(params: {
+    provider: AIProvider;
+    model: string;
+    apiKey: string;
+    systemPrompt: string;
+    userPrompt: string;
+    temperature: number;
+  }): Promise<string> {
+    switch (params.provider) {
+      case "gemini":
+        return this.callGemini(params);
+      case "groq":
+        return this.callOpenAICompatible({
+          url: "https://api.groq.com/openai/v1/chat/completions",
+          providerName: "Groq",
+          extraHeaders: {
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36",
+          },
+          ...params,
+        });
+      case "openrouter":
+        return this.callOpenAICompatible({
+          url: "https://openrouter.ai/api/v1/chat/completions",
+          providerName: "OpenRouter",
+          extraHeaders: {
+            "HTTP-Referer": "https://github.com/owlshul/PlatoReader",
+            "X-Title": "PlatoReader Obsidian",
+          },
+          ...params,
+        });
+      case "openai":
+        return this.callOpenAICompatible({
+          url: "https://api.openai.com/v1/chat/completions",
+          providerName: "OpenAI",
+          ...params,
+        });
+    }
+  }
+
+  private async callGemini(params: {
+    model: string;
+    apiKey: string;
+    systemPrompt: string;
+    userPrompt: string;
+    temperature: number;
+  }): Promise<string> {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      params.model,
+    )}:generateContent?key=${encodeURIComponent(params.apiKey)}`;
+
+    const res = await this.requester({
+      url: endpoint,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: params.systemPrompt }] },
+        contents: [{ role: "user", parts: [{ text: params.userPrompt }] }],
+        generationConfig: { temperature: params.temperature },
+      }),
+    });
+
+    const data = this.parseJsonObject(res);
+    if (res.status !== 200) {
+      const msg = this.extractApiErrorMessage(data) ?? `Gemini returned HTTP ${res.status}`;
+      throw new Error(`Gemini Error (${res.status}): ${msg}`);
+    }
+
+    const candidates = Array.isArray(data?.candidates) ? data.candidates : [];
+    const first = candidates[0] as Record<string, unknown> | undefined;
+    const content = first?.content as Record<string, unknown> | undefined;
+    const parts = Array.isArray(content?.parts) ? content.parts : [];
+    const text = (parts[0] as Record<string, unknown> | undefined)?.text;
+    if (typeof text !== "string" || !text.trim()) {
+      throw new Error("Could not extract text from Gemini response.");
+    }
+    return text.trim();
+  }
+
+  private async callOpenAICompatible(params: {
+    url: string;
+    providerName: string;
+    model: string;
+    apiKey: string;
+    systemPrompt: string;
+    userPrompt: string;
+    temperature: number;
+    extraHeaders?: Record<string, string>;
+  }): Promise<string> {
+    const res = await this.requester({
+      url: params.url,
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${params.apiKey}`,
+        "Content-Type": "application/json",
+        ...(params.extraHeaders ?? {}),
+      },
+      body: JSON.stringify({
+        model: params.model,
+        messages: [
+          { role: "system", content: params.systemPrompt },
+          { role: "user", content: params.userPrompt },
+        ],
+        temperature: params.temperature,
+      }),
+    });
+
+    const data = this.parseJsonObject(res);
+    if (res.status !== 200) {
+      const msg = this.extractApiErrorMessage(data) ?? `${params.providerName} returned HTTP ${res.status}`;
+      throw new Error(`${params.providerName} Error (${res.status}): ${msg}`);
+    }
+
+    const choices = Array.isArray(data?.choices) ? data.choices : [];
+    const first = choices[0] as Record<string, unknown> | undefined;
+    const message = first?.message as Record<string, unknown> | undefined;
+    const text = message?.content;
+    if (typeof text !== "string" || !text.trim()) {
+      throw new Error(`Failed to extract completion message from ${params.providerName}.`);
+    }
+    return text.trim();
+  }
+
+  private async fetchGeminiModels(apiKey: string): Promise<ModelInfo[]> {
+    const res = await this.requester({
+      url: `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+      method: "GET",
+    });
+    const data = this.parseJsonObject(res);
+    if (res.status !== 200) {
+      throw new Error(this.extractApiErrorMessage(data) ?? `Gemini rejected this key (HTTP ${res.status}).`);
+    }
+
+    const rawModels = Array.isArray(data?.models) ? data.models : [];
+    const models: ModelInfo[] = [];
+    for (const raw of rawModels) {
+      const item = raw as Record<string, unknown>;
+      const name = typeof item.name === "string" ? item.name : "";
+      const methods = Array.isArray(item.supportedGenerationMethods)
+        ? item.supportedGenerationMethods
+        : [];
+      if (!name || !methods.includes("generateContent")) continue;
+      const cleanId = name.replace(/^models\//, "");
+      if (cleanId.includes("embedding") || cleanId.includes("aqa") || cleanId.includes("imagen")) {
+        continue;
+      }
+      models.push({
+        id: cleanId,
+        name: typeof item.displayName === "string" ? item.displayName : cleanId,
+        contextLength: typeof item.inputTokenLimit === "number" ? item.inputTokenLimit : undefined,
+      });
+    }
+
+    const rank = (id: string) => {
+      if (id.includes("2.5-flash")) return 1;
+      if (id.includes("2.5-pro")) return 2;
+      if (id.includes("2.0-flash")) return 3;
+      if (id.includes("1.5-flash")) return 4;
+      if (id.includes("1.5-pro")) return 5;
+      return 10;
+    };
+    models.sort((a, b) => rank(a.id) - rank(b.id) || b.id.localeCompare(a.id));
+    return models;
+  }
+
+  private async fetchOpenAIStyleModels(
+    url: string,
+    apiKey: string,
+    providerName: string,
+    mapper: (item: Record<string, unknown>) => ModelInfo | null,
+  ): Promise<ModelInfo[]> {
+    const res = await this.requester({
+      url,
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        ...(providerName === "Groq"
+          ? { "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36" }
+          : {}),
+      },
+    });
+    const data = this.parseJsonObject(res);
+    if (res.status !== 200) {
+      throw new Error(this.extractApiErrorMessage(data) ?? `${providerName} rejected this key (HTTP ${res.status}).`);
+    }
+
+    const list = Array.isArray(data?.data) ? data.data : [];
+    const models: ModelInfo[] = [];
+    for (const raw of list) {
+      const mapped = mapper(raw as Record<string, unknown>);
+      if (mapped) models.push(mapped);
+    }
+    models.sort((a, b) => a.id.localeCompare(b.id));
+    return models;
+  }
+
+  private async fetchOpenRouterModels(apiKey: string): Promise<ModelInfo[]> {
+    const res = await this.requester({
+      url: "https://openrouter.ai/api/v1/models",
+      method: "GET",
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    const data = this.parseJsonObject(res);
+    if (res.status !== 200) {
+      throw new Error(this.extractApiErrorMessage(data) ?? `OpenRouter rejected this key (HTTP ${res.status}).`);
+    }
+
+    const list = Array.isArray(data?.data) ? data.data : [];
+    const models: ModelInfo[] = [];
+    for (const raw of list) {
+      const item = raw as Record<string, unknown>;
+      if (typeof item.id === "string" && typeof item.name === "string") {
+        models.push({
+          id: item.id,
+          name: item.name,
+          contextLength: typeof item.context_length === "number" ? item.context_length : undefined,
+        });
+      }
+    }
+    const prio = (id: string) => {
+      if (id.includes("claude-3.7-sonnet")) return 0;
+      if (id.includes("claude-3.5-sonnet")) return 1;
+      if (id.includes("deepseek-r1")) return 2;
+      if (id.includes("gpt-4o")) return 3;
+      if (id.includes("llama-3.3-70b")) return 4;
+      if (id.includes("gemini-2.0-flash")) return 5;
+      return 50;
+    };
+    models.sort((a, b) => prio(a.id) - prio(b.id) || a.name.localeCompare(b.name));
+    return models;
+  }
+
+  private parseJsonObject(res: HttpResponseData): Record<string, unknown> | null {
+    if (res.json && typeof res.json === "object") {
+      return res.json as Record<string, unknown>;
+    }
+    try {
+      const parsed = JSON.parse(res.text);
+      return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private extractApiErrorMessage(data: Record<string, unknown> | null): string | null {
+    if (!data) return null;
+    const err = data.error;
+    if (err && typeof err === "object") {
+      const msg = (err as Record<string, unknown>).message;
+      if (typeof msg === "string" && msg.trim()) return msg.trim();
+    }
+    if (typeof data.message === "string" && data.message.trim()) {
+      return data.message.trim();
+    }
+    return null;
+  }
+}
