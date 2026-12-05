@@ -107,6 +107,38 @@ export function cleanExtractedAiModeText(raw: string, echoedPrompt?: string): st
   return text.replace(/\n{3,}/g, "\n\n").trim();
 }
 
+export function buildNoteImagesAiPrompt(
+  noteTitle: string,
+  markdownContent: string,
+  maxNoteChars = 9500,
+): string {
+  let body = markdownContent;
+  if (body.startsWith("---\n") || body.startsWith("---\r\n")) {
+    const endIdx = body.indexOf("\n---", 3);
+    if (endIdx !== -1) {
+      body = body.slice(endIdx + 4);
+    }
+  }
+  body = body
+    .replace(/```visual-gallery[\s\S]*?```/gi, "")
+    .replace(/!\[\[[^\]]+\]\]/g, "")
+    .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  const clipped =
+    body.length > maxNoteChars
+      ? `${body.slice(0, maxNoteChars).trim()}\n\n[Note truncated]`
+      : body;
+
+  return [
+    "Find the best educational images, diagrams, charts, flowcharts, maps, portraits, and UPSC/study visuals that would enhance these notes and make learning deeper and clearer. Show the best matching images in your output organized by each topic in my notes:",
+    "",
+    `Note: ${noteTitle}`,
+    clipped,
+  ].join("\n");
+}
+
 export function buildGoogleImagesUrl(query: string): string {
   return `https://www.google.com/search?udm=2&q=${encodeURIComponent(query.trim())}`;
 }

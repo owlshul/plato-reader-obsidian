@@ -9,6 +9,7 @@ import {
 import { extractJsonArray } from "../src/visualConceptExtractor.ts";
 import { insertVisualsIntoMarkdown } from "../src/visualInserter.ts";
 import {
+  buildNoteImagesAiPrompt,
   cleanExtractedAiModeText,
   cleanSelectionQuery,
   toggleQueryFragment,
@@ -290,6 +291,15 @@ test("visual integration helpers clean AI Mode text, toggle tags, and place call
 
   assert.equal(cleanSelectionQuery("## ==**Justice**== as fairness", "diagram"), "Justice as fairness diagram");
   assert.deepEqual(extractJsonArray("```json\n[{\"concept\":\"Polis\"}]\n```"), [{ concept: "Polis" }]);
+
+  const wholeNotePrompt = buildNoteImagesAiPrompt(
+    "Unit 3 Federalism",
+    "---\ntags: upsc\n---\n\n### Asymmetry\nIndia has 8 UTs.\n```visual-gallery\n{\"slides\":[]}\n```\n![old](https://x/y.png)",
+  );
+  assert.ok(wholeNotePrompt.includes("Note: Unit 3 Federalism"));
+  assert.ok(wholeNotePrompt.includes("### Asymmetry"));
+  assert.equal(wholeNotePrompt.includes("visual-gallery"), false);
+  assert.equal(wholeNotePrompt.includes("https://x/y.png"), false);
 
   const note = [
     "#### The Union Territory Model",

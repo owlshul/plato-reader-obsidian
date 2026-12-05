@@ -166,6 +166,12 @@ export default class PlatoReaderPlugin extends Plugin {
         getSession: () => this.currentSession,
         getHistory: () => this.settings.history,
         getActiveNoteTitle: () => this.getTargetMarkdownFile()?.basename ?? null,
+        getActiveNoteContent: async () => {
+          const file = this.getTargetMarkdownFile();
+          if (!file) return null;
+          const content = await this.app.vault.read(file);
+          return { title: file.basename, content };
+        },
         getFocusedSelection: () => {
           if (!this.sidebarFocusedSelection) return null;
           const s = this.sidebarFocusedSelection;

@@ -1293,6 +1293,12 @@
   border-style: dashed;
 }
 
+.plato-chip-btn.is-note-images-chip {
+  border-color: var(--interactive-accent);
+  color: var(--interactive-accent);
+  font-weight: 500;
+}
+
 .plato-ai-capture-actions {
   display: inline-flex;
   align-items: center;

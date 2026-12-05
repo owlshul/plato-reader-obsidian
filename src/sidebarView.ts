@@ -5,6 +5,7 @@ import {
   WEBVIEW_NODE_TO_MD_SOURCE,
   buildGoogleAiModeUrl,
   buildGoogleImagesUrl,
+  buildNoteImagesAiPrompt,
   cleanExtractedAiModeText,
   cleanSelectionQuery,
   hasQueryFragment,
@@ -57,6 +58,7 @@ export interface SidebarCallbacks {
   getSession: () => SidebarSession;
   getHistory: () => SidebarSession[];
   getActiveNoteTitle: () => string | null;
+  getActiveNoteContent: () => Promise<{ title: string; content: string } | null>;
   getFocusedSelection: () => SidebarFocusedSelection | null;
   onClearFocusedSelection: () => void;
   onNewSession: () => void;
@@ -150,6 +152,7 @@ export class PlatoSidebarView extends ItemView {
   // Query state for Images / AI Mode
   private currentQuery = "";
   private isStagedAiMode = false;
+  private pendingComposerPrompt: string | null = null;
   private activeGroup: SidebarQueryGroup | null = null;
   private noteGroups: SidebarQueryGroup[] = [];
   private searchNonce = 0;
@@ -829,6 +832,31 @@ export class PlatoSidebarView extends ItemView {
     const typed = this.searchInputEl ? this.searchInputEl.value.trim() : "";
 
     if (this.mode === "ai-mode") {
+      const noteImagesBtn = this.tagsRowEl.createEl("button", {
+        text: "Images",
+        cls: "plato-chip-btn is-note-images-chip",
+        attr: {
+          type: "button",
+          title:
+            "Send your entire note to Google AI Mode to find helpful diagrams, charts, portraits & visuals",
+        },
+      });
+      noteImagesBtn.addEventListener("click", async () => {
+        noteImagesBtn.disabled = true;
+        try {
+          const active = await this.callbacks.getActiveNoteContent();
+          if (!active || !active.content.trim()) {
+            new Notice("Open a Markdown note first to find images for it.");
+            return;
+          }
+          const prompt = buildNoteImagesAiPrompt(active.title, active.content, 9500);
+          new Notice(`Asking Google AI Mode for visuals matching "${active.title}"...`);
+          this.submitPromptToGoogleAiMode(prompt);
+        } finally {
+          noteImagesBtn.disabled = false;
+        }
+      });
+
       const promptTags = settings.visualAiModePromptTags ?? [];
       for (const item of promptTags) {
         const active = hasQueryFragment(typed, item.prompt);
@@ -959,9 +987,92 @@ export class PlatoSidebarView extends ItemView {
 
   // ─── Google Webview + Injected Per-Reply "+ Note" Button ───
 
-  private loadGoogleWebview(query: string): void {
+  private submitPromptToGoogleAiMode(prompt: string): void {
+    const clean = prompt.trim();
+    if (!clean) return;
+    this.isStagedAiMode = false;
+    this.currentQuery = clean;
+
+    if (!Platform.isDesktopApp || clean.length <= 2400) {
+      this.pendingComposerPrompt = null;
+      this.loadGoogleWebview(clean.length > 2400 ? clean.slice(0, 2400) : clean);
+      return;
+    }
+
+    // Long prompt (e.g. entire Markdown note): open Google AI Mode base page and submit via DOM
+    this.pendingComposerPrompt = clean;
+    this.loadGoogleWebview("", true);
+  }
+
+  private async trySubmitPendingComposerPrompt(): Promise<void> {
+    const prompt = this.pendingComposerPrompt;
+    if (!prompt || this.mode !== "ai-mode" || !this.webviewEl?.executeJavaScript) return;
+    this.pendingComposerPrompt = null;
+
+    const encodedPrompt = JSON.stringify(prompt);
+    const script = `(() => {
+      const promptText = ${encodedPrompt};
+      let attempts = 0;
+      const timer = window.setInterval(() => {
+        attempts++;
+        const input =
+          document.querySelector('textarea[name="q"]') ||
+          document.querySelector('textarea[aria-label*="Ask" i]') ||
+          document.querySelector('textarea') ||
+          document.querySelector('[contenteditable="true"][role="textbox"]') ||
+          document.querySelector('div[contenteditable="true"]');
+
+        if (input) {
+          window.clearInterval(timer);
+          input.focus();
+          if (input.tagName === "TEXTAREA" || input.tagName === "INPUT") {
+            const proto = input.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+            const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+            if (setter) setter.call(input, promptText);
+            else input.value = promptText;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+          } else {
+            input.textContent = promptText;
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+
+          window.setTimeout(() => {
+            const sendBtn =
+              document.querySelector('button[aria-label*="Send" i]') ||
+              document.querySelector('button[aria-label*="Ask" i]') ||
+              document.querySelector('button[aria-label*="Search" i]') ||
+              document.querySelector('button[type="submit"]');
+            if (sendBtn && !sendBtn.disabled) {
+              sendBtn.click();
+            } else {
+              input.dispatchEvent(
+                new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true })
+              );
+            }
+          }, 180);
+          return;
+        }
+        if (attempts >= 16) {
+          window.clearInterval(timer);
+        }
+      }, 250);
+    })()`;
+
+    try {
+      await this.webviewEl.executeJavaScript(script, true);
+    } catch {
+      // Fall back silently if webview navigated mid-execution
+    }
+  }
+
+  private loadGoogleWebview(query: string, forceBaseAiUrl = false): void {
     const targetUrl =
-      this.mode === "ai-mode" ? buildGoogleAiModeUrl(query) : buildGoogleImagesUrl(query);
+      this.mode === "ai-mode"
+        ? forceBaseAiUrl
+          ? buildGoogleAiModeUrl("")
+          : buildGoogleAiModeUrl(query)
+        : buildGoogleImagesUrl(query);
 
     if (!Platform.isDesktopApp) {
       this.renderMobileGoogleFallback(targetUrl, query);
@@ -979,6 +1090,7 @@ export class PlatoSidebarView extends ItemView {
 
       wv.addEventListener("did-finish-load", () => {
         if (this.mode === "ai-mode") {
+          void this.trySubmitPendingComposerPrompt();
           void this.injectAiModeNoteButtons();
         }
       });
