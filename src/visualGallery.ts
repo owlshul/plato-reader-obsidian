@@ -164,6 +164,9 @@ export function renderVisualGalleryBlock(
   const total = gallery.slides.length;
   const savedIdx = Math.max(0, Math.min(gallery.activeIndex, total - 1));
   let currentIdx = savedIdx;
+  let currentWidth = Math.round(
+    Math.max(220, Math.min(960, gallery.widthPx || defaultWidthPx || 460)),
+  );
 
   const card = el.createDiv({
     cls: "vni-gallery-card",
@@ -171,7 +174,85 @@ export function renderVisualGalleryBlock(
   });
 
   const stage = card.createDiv({ cls: "vni-gallery-stage" });
+  const applyStageSize = (w: number) => {
+    const clamped = Math.round(Math.max(220, Math.min(960, w)));
+    currentWidth = clamped;
+    stage.style.width = `${clamped}px`;
+    stage.style.maxWidth = "100%";
+    stage.style.height = `${Math.round(clamped * 0.62)}px`;
+  };
+  applyStageSize(currentWidth);
+
   const imgWrap = stage.createDiv({ cls: "vni-gallery-img-wrap" });
+
+  const sizeBadge = stage.createDiv({ cls: "vni-gallery-size-badge" });
+  const edgeHandle = stage.createDiv({
+    cls: "vni-gallery-edge-handle",
+    attr: { title: "Drag to resize slideshow", "aria-label": "Resize slideshow" },
+  });
+  const cornerHandle = stage.createDiv({
+    cls: "vni-gallery-resize-handle",
+    attr: { title: "Drag to resize slideshow", "aria-label": "Resize slideshow" },
+  });
+
+  const attachResizeBehavior = (handleEl: HTMLElement) => {
+    handleEl.addEventListener("pointerdown", (e: PointerEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const startW = stage.getBoundingClientRect().width || currentWidth;
+      const maxAvail = Math.max(320, Math.min(960, card.clientWidth || 960));
+      let moved = false;
+
+      stage.addClass("is-resizing");
+      sizeBadge.setText(`${Math.round(startW)} px`);
+      try {
+        handleEl.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if unsupported
+      }
+
+      const onMove = (ev: PointerEvent) => {
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        const deltaX = dx * 2; // centered element expands symmetrically
+        const deltaY = dy / 0.62;
+        const delta = Math.abs(deltaX) >= Math.abs(deltaY) ? deltaX : deltaY;
+        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
+        const nextW = Math.max(220, Math.min(maxAvail, Math.round(startW + delta)));
+        applyStageSize(nextW);
+        sizeBadge.setText(`${nextW} px`);
+      };
+
+      const finish = async () => {
+        handleEl.removeEventListener("pointermove", onMove);
+        handleEl.removeEventListener("pointerup", finish);
+        handleEl.removeEventListener("pointercancel", finish);
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", finish);
+        stage.removeClass("is-resizing");
+        if (moved && currentWidth !== gallery.widthPx) {
+          gallery.widthPx = currentWidth;
+          const nextData: VisualGalleryData = { ...gallery, widthPx: currentWidth, activeIndex: currentIdx };
+          await replaceCodeBlockLines(app, el, ctx, () => [
+            "```visual-gallery",
+            JSON.stringify(nextData, null, 2),
+            "```",
+          ]);
+        }
+      };
+
+      handleEl.addEventListener("pointermove", onMove);
+      handleEl.addEventListener("pointerup", finish);
+      handleEl.addEventListener("pointercancel", finish);
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", finish);
+    });
+  };
+  attachResizeBehavior(edgeHandle);
+  attachResizeBehavior(cornerHandle);
 
   let prevOverlayBtn: HTMLButtonElement | null = null;
   let nextOverlayBtn: HTMLButtonElement | null = null;
@@ -351,7 +432,7 @@ export function renderVisualGalleryBlock(
   });
 
   saveDefaultBtn.addEventListener("click", async () => {
-    const nextData: VisualGalleryData = { ...gallery, activeIndex: currentIdx };
+    const nextData: VisualGalleryData = { ...gallery, widthPx: currentWidth, activeIndex: currentIdx };
     const ok = await replaceCodeBlockLines(app, el, ctx, () => [
       "```visual-gallery",
       JSON.stringify(nextData, null, 2),
@@ -369,7 +450,7 @@ export function renderVisualGalleryBlock(
       concept: gallery.concept,
       imageUrl: isRemote ? slide.url : undefined,
       vaultImagePath: isRemote ? undefined : slide.url,
-      widthPx: gallery.widthPx,
+      widthPx: currentWidth,
       caption: gallery.caption,
       includeCaptions: Boolean(gallery.caption?.trim()),
       sourcePageUrl: slide.sourcePageUrl,
