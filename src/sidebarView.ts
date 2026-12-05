@@ -24,7 +24,8 @@ export interface SidebarCallbacks {
   onSelectHistorySession: (sessionId: string) => void;
   onDeleteHistorySession: (sessionId: string) => void;
   onClearHistory: () => void;
-  onSubmitChat: (promptText: string) => void;
+  onSubmitChat: (promptText: string, includeNoteContext: boolean) => void;
+  getDefaultUseContext: () => boolean;
   onSimplifyEntry: (entryId: string) => void;
   onStopEntry: (entryId: string) => void;
   onRetryEntry: (entryId: string, useNextModel: boolean) => void;
@@ -56,6 +57,8 @@ export class PlatoSidebarView extends ItemView {
   private composerInputEl!: HTMLTextAreaElement;
   private sendBtnEl!: HTMLButtonElement;
   private modelSelectEl!: HTMLSelectElement;
+  private useContextCheckboxEl!: HTMLInputElement;
+  private useNoteContext = true;
 
   constructor(leaf: WorkspaceLeaf, callbacks: SidebarCallbacks) {
     super(leaf);
@@ -165,6 +168,21 @@ export class PlatoSidebarView extends ItemView {
       }
     });
 
+    this.useNoteContext = this.callbacks.getDefaultUseContext();
+
+    const composerOptions = composer.createDiv({ cls: "plato-sidebar-composer-options" });
+    const ctxLabel = composerOptions.createEl("label", {
+      cls: "plato-sidebar-context-toggle",
+      attr: { title: "Uncheck to ask a standalone question without sending your note (saves tokens)" },
+    });
+    this.useContextCheckboxEl = ctxLabel.createEl("input", { type: "checkbox" });
+    this.useContextCheckboxEl.checked = this.useNoteContext;
+    ctxLabel.createSpan({ text: "Use note context" });
+    this.useContextCheckboxEl.addEventListener("change", () => {
+      this.useNoteContext = this.useContextCheckboxEl.checked;
+      this.refreshFocusedSelection();
+    });
+
     const composerActions = composer.createDiv({ cls: "plato-sidebar-composer-actions" });
     const modelGroup = composerActions.createDiv({ cls: "plato-sidebar-model-switcher" });
     this.modelSelectEl = modelGroup.createEl("select", {
@@ -229,6 +247,13 @@ export class PlatoSidebarView extends ItemView {
 
   refreshFocusedSelection(): void {
     if (!this.focusChipEl) return;
+    if (!this.useNoteContext) {
+      this.focusChipEl.style.display = "none";
+      if (this.composerInputEl) {
+        this.composerInputEl.placeholder = "Ask a general question (no note context sent)...";
+      }
+      return;
+    }
     const focused = this.callbacks.getFocusedSelection();
     if (!focused || !focused.text.trim()) {
       this.focusChipEl.style.display = "none";
@@ -272,7 +297,7 @@ export class PlatoSidebarView extends ItemView {
     this.composerInputEl.value = "";
     this.showingHistory = false;
     this.syncModeVisibility();
-    this.callbacks.onSubmitChat(val);
+    this.callbacks.onSubmitChat(val, this.useNoteContext);
   }
 
   async renderThread(scrollToBottom = false): Promise<void> {

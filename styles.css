@@ -703,12 +703,39 @@
 
 .plato-sidebar-composer {
   flex-shrink: 0;
-  padding: 10px 12px;
+  /* Extra bottom clearance keeps Ask/model controls above Obsidian's desktop status bar */
+  padding: 10px 12px 34px 12px;
   border-top: 1px solid var(--background-modifier-border);
   background: var(--background-primary);
   display: flex;
   flex-direction: column;
   gap: 7px;
+}
+
+.plato-sidebar-root.is-mobile .plato-sidebar-composer {
+  padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+}
+
+.plato-sidebar-composer-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.plato-sidebar-context-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.plato-sidebar-context-toggle input[type="checkbox"] {
+  margin: 0;
+  cursor: pointer;
 }
 
 .plato-sidebar-focus-chip {

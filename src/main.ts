@@ -152,9 +152,10 @@ export default class PlatoReaderPlugin extends Plugin {
           this.settings.history = [];
           void this.saveSettings();
         },
-        onSubmitChat: (promptText) => {
-          void this.runSidebarChat(promptText);
+        onSubmitChat: (promptText, includeNoteContext) => {
+          void this.runSidebarChat(promptText, includeNoteContext);
         },
+        getDefaultUseContext: () => this.settings.enableNoteContext,
         onSimplifyEntry: (entryId) => {
           void this.simplifySidebarEntry(entryId);
         },
@@ -971,14 +972,17 @@ export default class PlatoReaderPlugin extends Plugin {
     }
   }
 
-  private async runSidebarChat(promptText: string): Promise<void> {
+  private async runSidebarChat(
+    promptText: string,
+    includeNoteContext = this.settings.enableNoteContext,
+  ): Promise<void> {
     if (!hasAnyConfiguredKey(this.settings)) {
       new Notice("PlatoReader: No API key configured. Opening settings...");
       this.openPluginSettings();
       return;
     }
 
-    const focused = this.sidebarFocusedSelection;
+    const focused = includeNoteContext ? this.sidebarFocusedSelection : null;
     if (focused) {
       this.sidebarFocusedSelection = null;
       this.refreshSidebarFocusChips();
@@ -989,7 +993,7 @@ export default class PlatoReaderPlugin extends Plugin {
     const sourcePath = focused?.sourcePath || file?.path || "";
 
     let noteContext: string | null = null;
-    if (this.settings.enableNoteContext) {
+    if (includeNoteContext) {
       if (focused) {
         const resolved = await this.resolveContextForSelection(focused);
         noteContext = resolved.noteContext;
