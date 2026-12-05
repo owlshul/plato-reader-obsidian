@@ -126,6 +126,9 @@ export class PlatoSidebarView extends ItemView {
 
   // Pane 2: Unified Images / Google AI Mode
   private explorePaneEl!: HTMLDivElement;
+  private exploreFocusChipEl!: HTMLDivElement;
+  private exploreFocusChipLabelEl!: HTMLSpanElement;
+  private exploreFocusChipTextEl!: HTMLDivElement;
   private searchInputEl!: HTMLInputElement;
   private searchGoBtnEl!: HTMLButtonElement;
   private imagesSubToggleEl!: HTMLDivElement;
@@ -146,7 +149,6 @@ export class PlatoSidebarView extends ItemView {
 
   // Query state for Images / AI Mode
   private currentQuery = "";
-  private stagedFullQuery: string | null = null;
   private isStagedAiMode = false;
   private activeGroup: SidebarQueryGroup | null = null;
   private noteGroups: SidebarQueryGroup[] = [];
@@ -325,6 +327,27 @@ export class PlatoSidebarView extends ItemView {
 
     const exploreTop = this.explorePaneEl.createDiv({ cls: "plato-explore-top" });
 
+    // Auto-synced Selected Text chip (works in AI Mode & Images just like Explain, with ✕ to clear)
+    this.exploreFocusChipEl = exploreTop.createDiv({ cls: "plato-sidebar-focus-chip" });
+    this.exploreFocusChipEl.style.display = "none";
+    const exploreFocusHeader = this.exploreFocusChipEl.createDiv({ cls: "plato-sidebar-focus-header" });
+    this.exploreFocusChipLabelEl = exploreFocusHeader.createSpan({ cls: "plato-sidebar-focus-label" });
+    const exploreFocusClearBtn = exploreFocusHeader.createEl("button", {
+      cls: "plato-sidebar-focus-clear",
+      text: "✕",
+      attr: { type: "button", title: "Remove selected text" },
+    });
+    exploreFocusClearBtn.addEventListener("click", () => {
+      this.callbacks.onClearFocusedSelection();
+      this.refreshFocusedSelection();
+      this.renderTagsRow();
+      if (this.isStagedAiMode && !this.searchInputEl.value.trim()) {
+        this.isStagedAiMode = false;
+        this.renderEmptyExploreState();
+      }
+    });
+    this.exploreFocusChipTextEl = this.exploreFocusChipEl.createDiv({ cls: "plato-sidebar-focus-text" });
+
     // Step 1: Search bar + contextual view switcher / nav
     const searchRow = exploreTop.createDiv({ cls: "plato-explore-search-row" });
     this.searchInputEl = searchRow.createEl("input", {
@@ -396,9 +419,6 @@ export class PlatoSidebarView extends ItemView {
     };
 
     this.searchGoBtnEl.addEventListener("click", triggerSearchFromBar);
-    this.searchInputEl.addEventListener("input", () => {
-      this.stagedFullQuery = null;
-    });
     this.searchInputEl.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
@@ -549,21 +569,24 @@ export class PlatoSidebarView extends ItemView {
 
     const fullClean = rawText.replace(/\s+/g, " ").trim();
     if (!fullClean) {
-      this.stagedFullQuery = null;
       this.isStagedAiMode = targetMode === "ai-mode";
+      this.refreshFocusedSelection();
       this.syncExploreChrome();
       this.renderTagsRow();
       return;
     }
 
     if (targetMode === "ai-mode") {
+      if (this.searchInputEl) this.searchInputEl.value = "";
+      this.refreshFocusedSelection();
       this.stageAiModeQuery(fullClean);
       return;
     }
 
     const distilled = cleanSelectionQuery(rawText, "");
-    this.stagedFullQuery = null;
     this.isStagedAiMode = false;
+    this.refreshFocusedSelection();
+    if (this.searchInputEl) this.searchInputEl.value = distilled || fullClean;
     this.runExploreSearch(distilled || fullClean);
   }
 
@@ -606,31 +629,51 @@ export class PlatoSidebarView extends ItemView {
   }
 
   refreshFocusedSelection(): void {
-    if (!this.focusChipEl) return;
-    if (!this.useNoteContext) {
-      this.focusChipEl.style.display = "none";
-      if (this.composerInputEl) {
-        this.composerInputEl.placeholder = "Ask a general question (no note context sent)...";
-      }
-      return;
-    }
     const focused = this.callbacks.getFocusedSelection();
-    if (!focused || !focused.text.trim()) {
-      this.focusChipEl.style.display = "none";
-      if (this.composerInputEl) {
-        this.composerInputEl.placeholder = "Ask about the active note...";
+    const hasFocused = Boolean(focused && focused.text.trim());
+    const label =
+      focused?.sectionDisplay ? `Selected (${focused.sectionDisplay})` : "Selected line";
+
+    if (this.focusChipEl) {
+      if (!this.useNoteContext || !hasFocused) {
+        this.focusChipEl.style.display = "none";
+        if (this.composerInputEl) {
+          this.composerInputEl.placeholder = this.useNoteContext
+            ? "Ask about the active note..."
+            : "Ask a general question (no note context sent)...";
+        }
+      } else {
+        this.focusChipLabelEl.setText(label);
+        this.focusChipTextEl.setText(`“${focused!.text}”`);
+        this.focusChipEl.style.display = "flex";
+        if (this.composerInputEl) {
+          this.composerInputEl.placeholder = "Ask a question about this selected line...";
+        }
       }
-      return;
     }
 
-    const label = focused.sectionDisplay
-      ? `Selected (${focused.sectionDisplay})`
-      : "Selected line";
-    this.focusChipLabelEl.setText(label);
-    this.focusChipTextEl.setText(`“${focused.text}”`);
-    this.focusChipEl.style.display = "flex";
-    if (this.composerInputEl) {
-      this.composerInputEl.placeholder = "Ask a question about this selected line...";
+    if (this.exploreFocusChipEl) {
+      if (!hasFocused) {
+        this.exploreFocusChipEl.style.display = "none";
+      } else {
+        this.exploreFocusChipLabelEl.setText(label);
+        this.exploreFocusChipTextEl.setText(`“${focused!.text}”`);
+        this.exploreFocusChipEl.style.display = "flex";
+      }
+      this.syncExploreSearchPlaceholder(hasFocused);
+    }
+  }
+
+  private syncExploreSearchPlaceholder(hasFocused = Boolean(this.callbacks.getFocusedSelection()?.text?.trim())): void {
+    if (!this.searchInputEl) return;
+    if (this.mode === "ai-mode") {
+      this.searchInputEl.placeholder = hasFocused
+        ? "Optional instruction or tap a lens below..."
+        : "Ask Google AI Mode anything...";
+    } else {
+      this.searchInputEl.placeholder = hasFocused
+        ? "Search images (or tap Go to search selection)..."
+        : "Search images or highlight text...";
     }
   }
 
@@ -649,14 +692,20 @@ export class PlatoSidebarView extends ItemView {
     this.mode = nextMode;
     this.syncPrimaryModeVisibility();
     this.syncExploreChrome();
+    this.refreshFocusedSelection();
     this.renderTagsRow();
 
     if (nextMode === "explain") return;
 
+    const focusedText = this.callbacks.getFocusedSelection()?.text.replace(/\s+/g, " ").trim() ?? "";
     const q = this.resolveEffectiveQuery();
     if (nextMode === "ai-mode") {
-      if (prev !== "ai-mode" && q && !this.isStagedAiMode) {
-        this.loadGoogleWebview(q);
+      if (prev !== "ai-mode") {
+        if (focusedText && !this.webviewEl) {
+          this.stageAiModeQuery(focusedText);
+        } else if (q && !this.isStagedAiMode) {
+          this.loadGoogleWebview(q);
+        }
       } else {
         void this.injectAiModeNoteButtons();
       }
@@ -664,10 +713,14 @@ export class PlatoSidebarView extends ItemView {
     }
 
     if (nextMode === "images") {
+      const imgQuery = this.searchInputEl.value.trim() || (focusedText ? cleanSelectionQuery(focusedText, "") : q);
+      if (imgQuery && !this.searchInputEl.value.trim()) {
+        this.searchInputEl.value = imgQuery;
+      }
       if (this.imagesViewMode === "grid") {
-        if (q) void this.loadQuickGrid(q, this.activeGroup ?? undefined);
-      } else if (q) {
-        this.loadGoogleWebview(q);
+        if (imgQuery) void this.loadQuickGrid(imgQuery, this.activeGroup ?? undefined);
+      } else if (imgQuery) {
+        this.loadGoogleWebview(imgQuery);
       }
     }
   }
@@ -688,9 +741,7 @@ export class PlatoSidebarView extends ItemView {
     const isAiMode = this.mode === "ai-mode";
     const showingWeb = isAiMode || this.imagesViewMode === "web";
 
-    this.searchInputEl.placeholder = isAiMode
-      ? "Selection staged — tap Search or a prompt lens..."
-      : "Search images or highlight text...";
+    this.syncExploreSearchPlaceholder();
     this.searchGoBtnEl.setText(isAiMode ? "Search" : "Go");
 
     this.imagesSubToggleEl.style.display = isAiMode ? "none" : "inline-flex";
@@ -715,32 +766,25 @@ export class PlatoSidebarView extends ItemView {
   // ─── Explore Search / Staged Queries / Tags ───
 
   private resolveEffectiveQuery(): string {
-    if (this.stagedFullQuery !== null) {
-      return this.stagedFullQuery.trim();
-    }
-    return this.searchInputEl ? this.searchInputEl.value.trim() : this.currentQuery;
-  }
+    const typed = this.searchInputEl ? this.searchInputEl.value.trim() : "";
+    const focused = this.callbacks.getFocusedSelection()?.text.replace(/\s+/g, " ").trim() ?? "";
 
-  private setQueryDisplay(fullQuery: string): void {
-    this.currentQuery = fullQuery;
-    const firstLine = fullQuery.split(/\r?\n/)[0]?.replace(/\s+/g, " ").trim() ?? fullQuery;
-    const isMulti = fullQuery.includes("\n") || fullQuery.length > 90;
-    if (isMulti && this.mode === "ai-mode") {
-      this.stagedFullQuery = fullQuery;
-      this.searchInputEl.value =
-        firstLine.length > 52 ? `${firstLine.slice(0, 52)}… (full selection)` : `${firstLine} …`;
-      this.searchInputEl.title = fullQuery;
-    } else {
-      this.stagedFullQuery = null;
-      this.searchInputEl.value = fullQuery;
-      this.searchInputEl.title = "";
+    if (this.mode === "ai-mode") {
+      if (focused) {
+        return typed ? `${focused} ${typed}` : focused;
+      }
+      return typed || this.currentQuery;
     }
+
+    if (typed) return typed;
+    if (focused) return cleanSelectionQuery(focused, "");
+    return this.currentQuery;
   }
 
   private stageAiModeQuery(fullQuery: string): void {
     this.isStagedAiMode = true;
     this.activeGroup = null;
-    this.setQueryDisplay(fullQuery);
+    this.currentQuery = fullQuery;
     this.renderTagsRow();
 
     this.googleWebPaneEl.empty();
@@ -751,7 +795,7 @@ export class PlatoSidebarView extends ItemView {
     box.createDiv({ cls: "plato-ai-staged-quote", text: previewText });
     box.createDiv({
       cls: "plato-ai-staged-hint",
-      text: "Tap any prompt lens above (e.g. ELI5, Examples) or Search to ask Google AI Mode.",
+      text: "Tap any prompt lens above (e.g. ELI5, Examples) or Search to ask Google AI Mode. Click ✕ above to clear selection.",
     });
     const askNowBtn = box.createEl("button", {
       text: "Search in Google AI Mode",
@@ -768,7 +812,7 @@ export class PlatoSidebarView extends ItemView {
     if (!clean) return;
     this.isStagedAiMode = false;
     this.activeGroup = group ?? this.activeGroup;
-    this.setQueryDisplay(clean);
+    this.currentQuery = clean;
     this.renderTagsRow();
 
     if (this.mode === "ai-mode" || this.imagesViewMode === "web") {
@@ -782,22 +826,22 @@ export class PlatoSidebarView extends ItemView {
     if (!this.tagsRowEl) return;
     this.tagsRowEl.empty();
     const settings = this.callbacks.getSettings();
-    const current = this.resolveEffectiveQuery();
+    const typed = this.searchInputEl ? this.searchInputEl.value.trim() : "";
 
     if (this.mode === "ai-mode") {
       const promptTags = settings.visualAiModePromptTags ?? [];
       for (const item of promptTags) {
-        const active = hasQueryFragment(current, item.prompt);
+        const active = hasQueryFragment(typed, item.prompt);
         const btn = this.tagsRowEl.createEl("button", {
           text: item.label,
           cls: `plato-chip-btn${active ? " is-active" : ""}`,
           attr: { type: "button", title: item.prompt },
         });
         btn.addEventListener("click", () => {
-          const base = this.resolveEffectiveQuery();
-          const { next } = toggleQueryFragment(base, item.prompt);
-          this.setQueryDisplay(next);
-          if (next) this.runExploreSearch(next);
+          const { next } = toggleQueryFragment(this.searchInputEl.value, item.prompt);
+          this.searchInputEl.value = next;
+          const full = this.resolveEffectiveQuery();
+          if (full) this.runExploreSearch(full);
           else this.renderTagsRow();
         });
       }
@@ -824,17 +868,18 @@ export class PlatoSidebarView extends ItemView {
 
     // Images mode quick filter tags
     const imageTags = settings.visualQuickSearchTags ?? [];
+    const currentForActiveCheck = typed || this.resolveEffectiveQuery();
     for (const tag of imageTags) {
-      const active = hasQueryFragment(current, tag);
+      const active = hasQueryFragment(currentForActiveCheck, tag);
       const btn = this.tagsRowEl.createEl("button", {
         text: tag,
         cls: `plato-chip-btn${active ? " is-active" : ""}`,
         attr: { type: "button", title: active ? `Remove "${tag}"` : `Add "${tag}"` },
       });
       btn.addEventListener("click", () => {
-        const base = this.resolveEffectiveQuery();
+        const base = typed || this.resolveEffectiveQuery();
         const { next } = toggleQueryFragment(base, tag);
-        this.setQueryDisplay(next);
+        this.searchInputEl.value = next;
         if (next) this.runExploreSearch(next, this.activeGroup ?? undefined);
         else this.renderTagsRow();
       });
@@ -897,6 +942,7 @@ export class PlatoSidebarView extends ItemView {
       topicBtn.addEventListener("click", () => {
         this.activeGroup = g;
         this.renderNoteTopicChips();
+        if (this.searchInputEl) this.searchInputEl.value = g.query;
         this.runExploreSearch(g.query, g);
       });
 
