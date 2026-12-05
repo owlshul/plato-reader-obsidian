@@ -5,7 +5,7 @@ import {
   getOrderedModelCandidates,
   hasAnyConfiguredKey,
 } from "./aiService";
-import { extractNoteContext } from "./context";
+import { extractNoteContext, insertCollapsedCalloutBelowSelection } from "./context";
 import { ExplanationPopover } from "./explanationPopover";
 import { FloatingExplainPill, SelectionAnchorRect } from "./floatingPill";
 import { importFromPlatoReaderDesktop } from "./platoConfigImporter";
@@ -159,6 +159,17 @@ export default class PlatoReaderPlugin extends Plugin {
         onSimplifyEntry: (entryId) => {
           void this.simplifySidebarEntry(entryId);
         },
+        onAddEntryToNote: async (entryId) => {
+          const entry = this.currentSession.entries.find((e) => e.id === entryId);
+          if (!entry || !entry.answerMarkdown.trim()) return;
+          const anchor = entry.focusedSelection || entry.promptOrSelection;
+          await this.insertAnswerIntoNote({
+            selection: anchor,
+            answerMarkdown: entry.answerMarkdown,
+            sourcePath: entry.sourcePath,
+            label: entry.promptOrSelection,
+          });
+        },
         onStopEntry: (entryId) => {
           this.stopSidebarEntry(entryId);
         },
@@ -236,6 +247,14 @@ export default class PlatoReaderPlugin extends Plugin {
       },
       onOpenSettings: () => {
         this.openPluginSettings();
+      },
+      onAddToNote: async (selection, explanationMarkdown, sourcePath) => {
+        await this.insertAnswerIntoNote({
+          selection,
+          answerMarkdown: explanationMarkdown,
+          sourcePath,
+          label: selection,
+        });
       },
       onStopRequest: () => {
         this.stopPopoverRequest();
@@ -1241,6 +1260,35 @@ export default class PlatoReaderPlugin extends Plugin {
       const msg = err instanceof Error ? err.message : String(err);
       this.popover.showError({ selection: questionText, errorMessage: msg });
     }
+  }
+
+  private async insertAnswerIntoNote(params: {
+    selection: string;
+    answerMarkdown: string;
+    sourcePath?: string;
+    label?: string;
+  }): Promise<void> {
+    const abstract = params.sourcePath
+      ? this.app.vault.getAbstractFileByPath(params.sourcePath)
+      : null;
+    const file =
+      abstract instanceof TFile ? abstract : this.getTargetMarkdownFile();
+    if (!file) {
+      new Notice("PlatoReader: Open a Markdown note first to insert.");
+      return;
+    }
+    const preview = (params.label ?? params.selection).replace(/\s+/g, " ").trim();
+    const title = preview.length > 48 ? `${preview.slice(0, 48)}…` : preview;
+    await this.app.vault.process(file, (current) =>
+      insertCollapsedCalloutBelowSelection({
+        noteText: current,
+        selection: params.selection,
+        title: `Explanation: ${title}`,
+        bodyMarkdown: params.answerMarkdown,
+        calloutType: "NOTE",
+      }),
+    );
+    new Notice(`Added collapsed explanation to "${file.basename}".`);
   }
 
   private openPluginSettings(): void {

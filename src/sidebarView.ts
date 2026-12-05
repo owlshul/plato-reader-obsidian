@@ -27,6 +27,7 @@ export interface SidebarCallbacks {
   onSubmitChat: (promptText: string, includeNoteContext: boolean) => void;
   getDefaultUseContext: () => boolean;
   onSimplifyEntry: (entryId: string) => void;
+  onAddEntryToNote: (entryId: string) => Promise<void>;
   onStopEntry: (entryId: string) => void;
   onRetryEntry: (entryId: string, useNextModel: boolean) => void;
   getModelChoices: () => SidebarModelChoice[];
@@ -482,6 +483,26 @@ export class PlatoSidebarView extends ItemView {
         copyBtn.setText("Copy");
         copyBtn.removeClass("is-copied");
       }, 1200);
+    });
+
+    const addNoteBtn = btnRow.createEl("button", {
+      cls: "plato-action-btn",
+      text: "+ Note",
+      attr: { type: "button", title: "Insert collapsed below selected text in note" },
+    });
+    addNoteBtn.addEventListener("click", async () => {
+      addNoteBtn.disabled = true;
+      try {
+        await this.callbacks.onAddEntryToNote(entry.id);
+        addNoteBtn.setText("✓ Added");
+        addNoteBtn.addClass("is-copied");
+        window.setTimeout(() => {
+          addNoteBtn.setText("+ Note");
+          addNoteBtn.removeClass("is-copied");
+        }, 1600);
+      } finally {
+        addNoteBtn.disabled = false;
+      }
     });
 
     if (entry.kind === "explain") {

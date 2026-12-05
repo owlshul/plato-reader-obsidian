@@ -171,3 +171,78 @@ export function extractNoteContext(params: {
     contextText: `${headerLines.join("\n")}\n\n${contextSlice}`.trim(),
   };
 }
+
+/**
+ * Formats an AI response as a collapsed Obsidian callout (`> [!NOTE]- ...`)
+ * and inserts it safely below the selected passage without splitting lists or code fences.
+ */
+export function insertCollapsedCalloutBelowSelection(params: {
+  noteText: string;
+  selection: string;
+  title: string;
+  bodyMarkdown: string;
+  calloutType?: "NOTE" | "INFO";
+}): string {
+  const lines = params.noteText.split(/\r?\n/);
+  const found = findSelectionOffsetsInMarkdown(params.noteText, params.selection);
+
+  let targetLine = lines.length - 1;
+  if (found) {
+    targetLine = params.noteText.slice(0, found.end).split(/\r?\n/).length - 1;
+  }
+
+  // If selection landed inside a fenced code block, advance past its closing fence
+  let inFence = false;
+  for (let i = 0; i <= targetLine && i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (t.startsWith("```") || t.startsWith("~~~")) {
+      inFence = !inFence;
+    }
+  }
+  while (inFence && targetLine + 1 < lines.length) {
+    targetLine++;
+    const t = lines[targetLine].trim();
+    if (t.startsWith("```") || t.startsWith("~~~")) {
+      inFence = false;
+    }
+  }
+
+  // Advance past any remaining lines of the same paragraph and 4+ space indented child bullets
+  while (targetLine + 1 < lines.length && lines[targetLine + 1].trim()) {
+    const nextTrim = lines[targetLine + 1].trim();
+    if (/^#{1,6}\s+/.test(nextTrim) || /^\s*(?:---+|\*\*\*+|___+)\s*$/.test(nextTrim)) break;
+    targetLine++;
+  }
+  while (targetLine + 1 < lines.length) {
+    let probe = targetLine + 1;
+    while (probe < lines.length && !lines[probe].trim()) probe++;
+    if (probe < lines.length && /^\s{4,}\S/.test(lines[probe]) && !lines[probe].trim().startsWith(">")) {
+      targetLine = probe;
+      while (targetLine + 1 < lines.length && lines[targetLine + 1].trim()) targetLine++;
+      continue;
+    }
+    break;
+  }
+
+  const cleanTitle = params.title.replace(/[\r\n]+/g, " ").trim().slice(0, 72) || "Explanation";
+  const calloutKind = params.calloutType ?? "NOTE";
+  const bodyLines = params.bodyMarkdown
+    .trim()
+    .split(/\r?\n/)
+    .map((l) => (l.trim() ? `> ${l}` : ">"));
+
+  const block = [`> [!${calloutKind}]- ${cleanTitle}`, ...bodyLines];
+  const insertAt = Math.min(targetLine + 1, lines.length);
+  const needsLeadingBlank = insertAt > 0 && lines[insertAt - 1].trim() !== "";
+  const needsTrailingBlank = insertAt < lines.length && lines[insertAt].trim() !== "";
+
+  lines.splice(
+    insertAt,
+    0,
+    ...(needsLeadingBlank ? [""] : []),
+    ...block,
+    ...(needsTrailingBlank ? [""] : []),
+  );
+
+  return lines.join("\n");
+}

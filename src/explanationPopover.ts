@@ -13,6 +13,7 @@ export interface PopoverCallbacks {
   onSubmitDoubt: (doubtText: string) => Promise<string>;
   onSubmitQuickQuestion: (questionText: string) => void;
   onOpenSettings: () => void;
+  onAddToNote: (selection: string, explanationMarkdown: string, sourcePath: string) => Promise<void>;
   onStopRequest: () => void;
   onRetryRequest: () => void;
   onNextModel: () => void;
@@ -611,6 +612,30 @@ export class ExplanationPopover {
         copyBtn.setText("Copy");
         copyBtn.removeClass("is-copied");
       }, 1400);
+    });
+
+    const addNoteBtn = btnGroup.createEl("button", {
+      cls: "plato-action-btn",
+      text: "+ Note",
+      attr: { type: "button", title: "Insert collapsed below selected text" },
+    });
+    addNoteBtn.addEventListener("click", async () => {
+      addNoteBtn.disabled = true;
+      try {
+        await this.callbacks.onAddToNote(
+          params.selection,
+          this.currentExplanationMarkdown,
+          this.currentSourcePath,
+        );
+        addNoteBtn.setText("✓ Added");
+        addNoteBtn.addClass("is-copied");
+        window.setTimeout(() => {
+          addNoteBtn.setText("+ Note");
+          addNoteBtn.removeClass("is-copied");
+        }, 1600);
+      } finally {
+        addNoteBtn.disabled = false;
+      }
     });
 
     const simplerBtn = btnGroup.createEl("button", {
