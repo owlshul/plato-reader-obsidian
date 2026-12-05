@@ -1,11 +1,23 @@
 import { App, Component, MarkdownRenderer, Platform } from "obsidian";
 import { SelectionAnchorRect } from "./floatingPill";
+import { AIProvider } from "./types";
+
+export interface PopoverModelChoice {
+  provider: AIProvider;
+  model: string;
+  label: string;
+}
 
 export interface PopoverCallbacks {
   onRequestSimpler: () => void;
   onSubmitDoubt: (doubtText: string) => Promise<string>;
   onSubmitQuickQuestion: (questionText: string) => void;
   onOpenSettings: () => void;
+  onStopRequest: () => void;
+  onRetryRequest: () => void;
+  onNextModel: () => void;
+  getModelChoices: () => PopoverModelChoice[];
+  onSelectModel: (provider: AIProvider, model: string) => void;
 }
 
 export class ExplanationPopover {
@@ -23,6 +35,7 @@ export class ExplanationPopover {
   private renderComponent: Component;
   private isPinned: boolean;
   private isOpen = false;
+  private isLoading = false;
   private hasPositionedOnce = false;
   private currentExplanationMarkdown = "";
   private currentNoteContext = "";
@@ -380,6 +393,7 @@ export class ExplanationPopover {
     status?: string;
     anchor?: SelectionAnchorRect;
   }): void {
+    this.isLoading = true;
     this.updateHeader(params.noteTitle, params.sectionDisplay);
     this.bodyEl.empty();
 
@@ -390,6 +404,30 @@ export class ExplanationPopover {
     loadingBox.createDiv({ cls: "plato-spinner" });
     const statusEl = loadingBox.createDiv({ cls: "plato-status-text" });
     statusEl.setText(params.status ?? "Reading note context...");
+
+    const actionRow = loadingBox.createDiv({ cls: "plato-loading-actions" });
+    const stopBtn = actionRow.createEl("button", {
+      cls: "plato-stop-btn",
+      text: "■ Stop",
+      attr: { type: "button" },
+    });
+    stopBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.callbacks.onStopRequest();
+    });
+
+    const choices = this.callbacks.getModelChoices();
+    if (choices.length > 1) {
+      const nextBtn = actionRow.createEl("button", {
+        cls: "plato-action-btn",
+        text: "Next Model ↻",
+        attr: { type: "button", title: "Stop & switch to the next configured AI model" },
+      });
+      nextBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.callbacks.onNextModel();
+      });
+    }
 
     this.openAndPosition(params.anchor);
   }
@@ -411,6 +449,7 @@ export class ExplanationPopover {
     noteContext: string | null;
     explanationMarkdown: string;
   }): Promise<void> {
+    this.isLoading = false;
     this.currentExplanationMarkdown = params.explanationMarkdown;
     this.currentNoteContext = params.noteContext ?? "";
     this.currentSourcePath = params.sourcePath;
@@ -472,8 +511,30 @@ export class ExplanationPopover {
     await this.renderMarkdownInto(explanationHost, params.explanationMarkdown);
 
     const footerBadge = scrollArea.createDiv({ cls: "plato-model-footer-badge" });
-    const badgeText = footerBadge.createSpan({ cls: "plato-model-badge-text" });
-    badgeText.setText(params.modelDisplay.replace(/\s*\[Fallback\]$/, ""));
+    const choices = this.callbacks.getModelChoices();
+    if (choices.length > 1) {
+      const selectEl = footerBadge.createEl("select", {
+        cls: "plato-inline-model-select",
+        attr: { title: "Switch model & re-run" },
+      });
+      const currentClean = params.modelDisplay.replace(/\s*\[Fallback\]$/, "");
+      for (const c of choices) {
+        const opt = selectEl.createEl("option", {
+          value: `${c.provider}:::${c.model}`,
+          text: c.label,
+        });
+        if (c.label === currentClean) opt.selected = true;
+      }
+      selectEl.addEventListener("change", () => {
+        const [prov, mod] = selectEl.value.split(":::");
+        if (prov && mod) {
+          this.callbacks.onSelectModel(prov as AIProvider, mod);
+        }
+      });
+    } else {
+      const badgeText = footerBadge.createSpan({ cls: "plato-model-badge-text" });
+      badgeText.setText(params.modelDisplay.replace(/\s*\[Fallback\]$/, ""));
+    }
     if (params.isFallback) {
       footerBadge.createSpan({ cls: "plato-fallback-tag", text: "Fallback" });
     }
@@ -575,6 +636,17 @@ export class ExplanationPopover {
       }
     });
 
+    if (this.callbacks.getModelChoices().length > 1) {
+      const nextModelBtn = btnGroup.createEl("button", {
+        cls: "plato-action-btn",
+        text: "Next Model ↻",
+        attr: { type: "button", title: "Re-run using next configured model" },
+      });
+      nextModelBtn.addEventListener("click", () => {
+        this.callbacks.onNextModel();
+      });
+    }
+
     if (!Platform.isMobile) {
       bottomBar.createDiv({ cls: "plato-hint-text", text: "Esc to close" });
     }
@@ -651,6 +723,7 @@ export class ExplanationPopover {
   }
 
   showError(params: { selection: string; errorMessage: string }): void {
+    this.isLoading = false;
     this.bodyEl.empty();
 
     const quote = this.bodyEl.createDiv({ cls: "plato-quote-box" });
@@ -660,7 +733,29 @@ export class ExplanationPopover {
     errScroll.setText(params.errorMessage);
 
     const bottomBar = this.bodyEl.createDiv({ cls: "plato-bottom-bar" });
-    const settingsBtn = bottomBar.createEl("button", {
+    const btnGroup = bottomBar.createDiv({ cls: "plato-btn-group" });
+
+    const retryBtn = btnGroup.createEl("button", {
+      cls: "plato-action-btn is-primary",
+      text: "Retry",
+      attr: { type: "button" },
+    });
+    retryBtn.addEventListener("click", () => {
+      this.callbacks.onRetryRequest();
+    });
+
+    if (this.callbacks.getModelChoices().length > 1) {
+      const nextModelBtn = btnGroup.createEl("button", {
+        cls: "plato-action-btn",
+        text: "Next Model ↻",
+        attr: { type: "button" },
+      });
+      nextModelBtn.addEventListener("click", () => {
+        this.callbacks.onNextModel();
+      });
+    }
+
+    const settingsBtn = btnGroup.createEl("button", {
       cls: "plato-action-btn",
       text: "Settings",
       attr: { type: "button" },
@@ -678,6 +773,10 @@ export class ExplanationPopover {
   }
 
   close(): void {
+    if (this.isLoading) {
+      this.isLoading = false;
+      this.callbacks.onStopRequest();
+    }
     if (!this.isOpen) return;
     this.isOpen = false;
     this.root.classList.remove("is-open");

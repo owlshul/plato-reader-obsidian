@@ -1,11 +1,17 @@
 import { Component, ItemView, MarkdownRenderer, Platform, WorkspaceLeaf } from "obsidian";
-import { SidebarEntry, SidebarSession } from "./types";
+import { AIProvider, SidebarEntry, SidebarSession } from "./types";
 
 export const PLATO_SIDEBAR_VIEW_TYPE = "plato-reader-sidebar";
 
 export interface SidebarFocusedSelection {
   text: string;
   sectionDisplay?: string;
+}
+
+export interface SidebarModelChoice {
+  provider: AIProvider;
+  model: string;
+  label: string;
 }
 
 export interface SidebarCallbacks {
@@ -20,6 +26,10 @@ export interface SidebarCallbacks {
   onClearHistory: () => void;
   onSubmitChat: (promptText: string) => void;
   onSimplifyEntry: (entryId: string) => void;
+  onStopEntry: (entryId: string) => void;
+  onRetryEntry: (entryId: string, useNextModel: boolean) => void;
+  getModelChoices: () => SidebarModelChoice[];
+  onSelectModel: (provider: AIProvider, model: string, rerollEntryId?: string) => void;
   onOpenSettings: () => void;
 }
 
@@ -45,6 +55,7 @@ export class PlatoSidebarView extends ItemView {
   private focusChipTextEl!: HTMLDivElement;
   private composerInputEl!: HTMLTextAreaElement;
   private sendBtnEl!: HTMLButtonElement;
+  private modelSelectEl!: HTMLSelectElement;
 
   constructor(leaf: WorkspaceLeaf, callbacks: SidebarCallbacks) {
     super(leaf);
@@ -155,10 +166,18 @@ export class PlatoSidebarView extends ItemView {
     });
 
     const composerActions = composer.createDiv({ cls: "plato-sidebar-composer-actions" });
-    composerActions.createSpan({
-      cls: "plato-hint-text",
-      text: Platform.isMobile ? "Replies using active note" : "Enter to send · Reads active .md file",
+    const modelGroup = composerActions.createDiv({ cls: "plato-sidebar-model-switcher" });
+    this.modelSelectEl = modelGroup.createEl("select", {
+      cls: "plato-inline-model-select",
+      attr: { title: "Active AI model" },
     });
+    this.modelSelectEl.addEventListener("change", () => {
+      const [prov, mod] = this.modelSelectEl.value.split(":::");
+      if (prov && mod) {
+        this.callbacks.onSelectModel(prov as AIProvider, mod);
+      }
+    });
+    this.refreshModelSelector();
 
     this.sendBtnEl = composerActions.createEl("button", {
       cls: "plato-action-btn is-primary",
@@ -172,6 +191,24 @@ export class PlatoSidebarView extends ItemView {
     this.refreshActiveNoteBadge();
     this.refreshFocusedSelection();
     await this.renderThread();
+  }
+
+  refreshModelSelector(): void {
+    if (!this.modelSelectEl) return;
+    const choices = this.callbacks.getModelChoices();
+    this.modelSelectEl.empty();
+    if (choices.length === 0) {
+      this.modelSelectEl.style.display = "none";
+      return;
+    }
+    this.modelSelectEl.style.display = "inline-block";
+    choices.forEach((c, idx) => {
+      const opt = this.modelSelectEl.createEl("option", {
+        value: `${c.provider}:::${c.model}`,
+        text: c.label,
+      });
+      if (idx === 0) opt.selected = true;
+    });
   }
 
   async onClose(): Promise<void> {
@@ -330,15 +367,56 @@ export class PlatoSidebarView extends ItemView {
 
     if (entry.error) {
       card.createDiv({ cls: "plato-error-text plato-sidebar-answer", text: entry.error });
+      const errBtns = card.createDiv({ cls: "plato-btn-group plato-err-actions" });
+      const retryBtn = errBtns.createEl("button", {
+        cls: "plato-action-btn is-primary",
+        text: "Retry",
+        attr: { type: "button" },
+      });
+      retryBtn.addEventListener("click", () => {
+        this.callbacks.onRetryEntry(entry.id, false);
+      });
+      if (this.callbacks.getModelChoices().length > 1) {
+        const nextBtn = errBtns.createEl("button", {
+          cls: "plato-action-btn",
+          text: "Next Model ↻",
+          attr: { type: "button" },
+        });
+        nextBtn.addEventListener("click", () => {
+          this.callbacks.onRetryEntry(entry.id, true);
+        });
+      }
       return;
     }
 
     if (!entry.answerMarkdown) {
       const loading = card.createDiv({ cls: "plato-sidebar-loading" });
-      loading.createSpan({ cls: "plato-spinner-inline" });
-      loading.createSpan({
+      const left = loading.createDiv({ cls: "plato-sidebar-loading-left" });
+      left.createSpan({ cls: "plato-spinner-inline" });
+      left.createSpan({
         text: entry.kind === "explain" ? "Explaining..." : "Thinking...",
       });
+
+      const right = loading.createDiv({ cls: "plato-btn-group" });
+      const stopBtn = right.createEl("button", {
+        cls: "plato-stop-btn",
+        text: "■ Stop",
+        attr: { type: "button" },
+      });
+      stopBtn.addEventListener("click", () => {
+        this.callbacks.onStopEntry(entry.id);
+      });
+
+      if (this.callbacks.getModelChoices().length > 1) {
+        const nextBtn = right.createEl("button", {
+          cls: "plato-action-btn",
+          text: "Next Model ↻",
+          attr: { type: "button", title: "Stop & try next configured model" },
+        });
+        nextBtn.addEventListener("click", () => {
+          this.callbacks.onRetryEntry(entry.id, true);
+        });
+      }
       return;
     }
 
@@ -389,6 +467,17 @@ export class PlatoSidebarView extends ItemView {
       });
       simplerBtn.addEventListener("click", () => {
         this.callbacks.onSimplifyEntry(entry.id);
+      });
+    }
+
+    if (this.callbacks.getModelChoices().length > 1) {
+      const nextBtn = btnRow.createEl("button", {
+        cls: "plato-action-btn",
+        text: "Next Model ↻",
+        attr: { type: "button", title: "Re-generate with next configured model" },
+      });
+      nextBtn.addEventListener("click", () => {
+        this.callbacks.onRetryEntry(entry.id, true);
       });
     }
   }

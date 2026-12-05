@@ -1,5 +1,10 @@
 import { Editor, MarkdownView, Menu, Notice, Platform, Plugin, TFile, requestUrl } from "obsidian";
-import { PlatoAIService, hasAnyConfiguredKey } from "./aiService";
+import {
+  PlatoAIService,
+  RequestAbortedError,
+  getOrderedModelCandidates,
+  hasAnyConfiguredKey,
+} from "./aiService";
 import { extractNoteContext } from "./context";
 import { ExplanationPopover } from "./explanationPopover";
 import { FloatingExplainPill, SelectionAnchorRect } from "./floatingPill";
@@ -7,6 +12,7 @@ import { importFromPlatoReaderDesktop } from "./platoConfigImporter";
 import { PlatoReaderSettingTab } from "./settingsTab";
 import { PLATO_SIDEBAR_VIEW_TYPE, PlatoSidebarView } from "./sidebarView";
 import {
+  AIProvider,
   DoubtTurn,
   PROVIDERS,
   PlatoReaderSettings,
@@ -58,18 +64,48 @@ export default class PlatoReaderPlugin extends Plugin {
   private lastMarkdownFile: TFile | null = null;
   private requestCounter = 0;
   private currentSession: SidebarSession = this.createEmptySession();
+  private activePopoverController: AbortController | null = null;
+  private lastPopoverRequest: {
+    mode: "explain" | "quickAsk";
+    captured?: CapturedSelection;
+    simpler?: boolean;
+    precomputedContext?: string | null;
+    precomputedSectionDisplay?: string;
+    questionText?: string;
+  } | null = null;
+  private sidebarControllers = new Map<string, AbortController>();
 
   async onload(): Promise<void> {
     await this.loadSettings();
 
     this.aiService = new PlatoAIService(async (params) => {
-      const response = await requestUrl({
+      if (params.signal?.aborted) {
+        throw new RequestAbortedError();
+      }
+      const reqPromise = requestUrl({
         url: params.url,
         method: params.method,
         headers: params.headers,
         body: params.body,
         throw: false,
       });
+      const response = params.signal
+        ? await new Promise<Awaited<typeof reqPromise>>((resolve, reject) => {
+            const onAbort = () => reject(new RequestAbortedError());
+            params.signal!.addEventListener("abort", onAbort, { once: true });
+            reqPromise.then(
+              (res) => {
+                params.signal?.removeEventListener("abort", onAbort);
+                resolve(res);
+              },
+              (err) => {
+                params.signal?.removeEventListener("abort", onAbort);
+                reject(err);
+              },
+            );
+          })
+        : await reqPromise;
+
       return {
         status: response.status,
         json: response.json,
@@ -121,6 +157,25 @@ export default class PlatoReaderPlugin extends Plugin {
         },
         onSimplifyEntry: (entryId) => {
           void this.simplifySidebarEntry(entryId);
+        },
+        onStopEntry: (entryId) => {
+          this.stopSidebarEntry(entryId);
+        },
+        onRetryEntry: (entryId, useNextModel) => {
+          void this.retrySidebarEntry(entryId, useNextModel);
+        },
+        getModelChoices: () =>
+          getOrderedModelCandidates(this.settings).map((c) => ({
+            provider: c.provider,
+            model: c.model,
+            label: c.label,
+          })),
+        onSelectModel: (provider, model, rerollEntryId) => {
+          void this.selectPrimaryModel(provider, model).then(() => {
+            if (rerollEntryId) {
+              void this.retrySidebarEntry(rerollEntryId, false);
+            }
+          });
         },
         onOpenSettings: () => {
           this.openPluginSettings();
@@ -180,6 +235,28 @@ export default class PlatoReaderPlugin extends Plugin {
       },
       onOpenSettings: () => {
         this.openPluginSettings();
+      },
+      onStopRequest: () => {
+        this.stopPopoverRequest();
+      },
+      onRetryRequest: () => {
+        this.rerunLastPopoverRequest();
+      },
+      onNextModel: () => {
+        void this.cycleToNextModel().then(() => {
+          this.rerunLastPopoverRequest();
+        });
+      },
+      getModelChoices: () =>
+        getOrderedModelCandidates(this.settings).map((c) => ({
+          provider: c.provider,
+          model: c.model,
+          label: c.label,
+        })),
+      onSelectModel: (provider, model) => {
+        void this.selectPrimaryModel(provider, model).then(() => {
+          this.rerunLastPopoverRequest();
+        });
       },
     });
 
@@ -723,6 +800,9 @@ export default class PlatoReaderPlugin extends Plugin {
     this.currentSession.entries.push(entry);
     await this.refreshOpenSidebars(true);
 
+    const controller = new AbortController();
+    this.sidebarControllers.set(entry.id, controller);
+
     try {
       const result = await this.aiService.explain({
         selection: captured.text,
@@ -730,6 +810,7 @@ export default class PlatoReaderPlugin extends Plugin {
         noteTitle: captured.noteTitle,
         simpler: false,
         settings: this.settings,
+        signal: controller.signal,
       });
       entry.answerMarkdown = result.text;
       entry.modelDisplay = result.modelDisplay;
@@ -737,6 +818,8 @@ export default class PlatoReaderPlugin extends Plugin {
       await this.persistCurrentSession();
     } catch (err) {
       entry.error = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.sidebarControllers.delete(entry.id);
     }
     await this.refreshOpenSidebars(true);
   }
@@ -744,6 +827,10 @@ export default class PlatoReaderPlugin extends Plugin {
   private async simplifySidebarEntry(entryId: string): Promise<void> {
     const entry = this.currentSession.entries.find((e) => e.id === entryId);
     if (!entry) return;
+
+    this.sidebarControllers.get(entryId)?.abort();
+    const controller = new AbortController();
+    this.sidebarControllers.set(entryId, controller);
 
     entry.answerMarkdown = "";
     entry.error = undefined;
@@ -756,6 +843,7 @@ export default class PlatoReaderPlugin extends Plugin {
         noteTitle: entry.noteTitle,
         simpler: true,
         settings: this.settings,
+        signal: controller.signal,
       });
       entry.answerMarkdown = result.text;
       entry.modelDisplay = result.modelDisplay;
@@ -763,8 +851,124 @@ export default class PlatoReaderPlugin extends Plugin {
       await this.persistCurrentSession();
     } catch (err) {
       entry.error = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.sidebarControllers.delete(entryId);
     }
     await this.refreshOpenSidebars(false);
+  }
+
+  private stopSidebarEntry(entryId: string): void {
+    const controller = this.sidebarControllers.get(entryId);
+    if (controller) {
+      controller.abort();
+      this.sidebarControllers.delete(entryId);
+    }
+    const entry = this.currentSession.entries.find((e) => e.id === entryId);
+    if (entry && !entry.answerMarkdown) {
+      entry.error = "Stopped by user.";
+      void this.refreshOpenSidebars(false);
+    }
+  }
+
+  private async retrySidebarEntry(entryId: string, useNextModel: boolean): Promise<void> {
+    const entry = this.currentSession.entries.find((e) => e.id === entryId);
+    if (!entry) return;
+
+    this.sidebarControllers.get(entryId)?.abort();
+    if (useNextModel) {
+      await this.cycleToNextModel();
+    }
+
+    const controller = new AbortController();
+    this.sidebarControllers.set(entryId, controller);
+
+    entry.answerMarkdown = "";
+    entry.error = undefined;
+    await this.refreshOpenSidebars(false);
+
+    try {
+      const result =
+        entry.kind === "explain"
+          ? await this.aiService.explain({
+              selection: entry.promptOrSelection,
+              pageContext: entry.noteContext,
+              noteTitle: entry.noteTitle,
+              simpler: false,
+              settings: this.settings,
+              signal: controller.signal,
+            })
+          : await this.aiService.chatInSidebar({
+              message: entry.promptOrSelection,
+              noteTitle: entry.noteTitle,
+              noteContext: entry.noteContext,
+              focusedSelection: entry.focusedSelection,
+              recentEntries: this.currentSession.entries.filter((e) => e.id !== entry.id),
+              settings: this.settings,
+              signal: controller.signal,
+            });
+
+      entry.answerMarkdown = result.text;
+      entry.modelDisplay = result.modelDisplay;
+      entry.isFallback = result.fallbackUsed !== null;
+      await this.persistCurrentSession();
+    } catch (err) {
+      entry.error = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.sidebarControllers.delete(entryId);
+    }
+    await this.refreshOpenSidebars(false);
+  }
+
+  private async selectPrimaryModel(provider: AIProvider, model: string): Promise<void> {
+    const rest = (this.settings.modelChain ?? []).filter(
+      (e) => !(e.provider === provider && e.model === model),
+    );
+    this.settings.modelChain = [{ provider, model }, ...rest];
+    syncLegacyFieldsFromChain(this.settings);
+    await this.saveSettings();
+    for (const leaf of this.app.workspace.getLeavesOfType(PLATO_SIDEBAR_VIEW_TYPE)) {
+      if (leaf.view instanceof PlatoSidebarView) {
+        leaf.view.refreshModelSelector();
+      }
+    }
+    new Notice(`PlatoReader: Switched to ${PROVIDERS[provider].shortDisplayName} • ${model}`);
+  }
+
+  private async cycleToNextModel(): Promise<void> {
+    const choices = getOrderedModelCandidates(this.settings);
+    if (choices.length <= 1) return;
+    const next = choices[1];
+    await this.selectPrimaryModel(next.provider, next.model);
+  }
+
+  private stopPopoverRequest(): void {
+    this.requestCounter++;
+    if (this.activePopoverController) {
+      this.activePopoverController.abort();
+      this.activePopoverController = null;
+    }
+    if (this.lastPopoverRequest) {
+      const sel =
+        this.lastPopoverRequest.captured?.text ?? this.lastPopoverRequest.questionText ?? "";
+      if (sel) {
+        this.popover.showError({ selection: sel, errorMessage: "Stopped by user." });
+      }
+    }
+  }
+
+  private rerunLastPopoverRequest(): void {
+    const req = this.lastPopoverRequest;
+    if (!req) return;
+    if (req.mode === "explain" && req.captured) {
+      void this.runExplainInPopover(
+        req.captured,
+        Boolean(req.simpler),
+        req.precomputedContext,
+        req.precomputedSectionDisplay,
+      );
+    } else if (req.mode === "quickAsk" && req.questionText) {
+      void this.runQuickAsk(req.questionText);
+    }
   }
 
   private async runSidebarChat(promptText: string): Promise<void> {
@@ -823,6 +1027,9 @@ export default class PlatoReaderPlugin extends Plugin {
     this.currentSession.entries.push(entry);
     await this.refreshOpenSidebars(true);
 
+    const controller = new AbortController();
+    this.sidebarControllers.set(entry.id, controller);
+
     try {
       const result = await this.aiService.chatInSidebar({
         message: promptText,
@@ -831,6 +1038,7 @@ export default class PlatoReaderPlugin extends Plugin {
         focusedSelection: focused?.text,
         recentEntries: priorEntries,
         settings: this.settings,
+        signal: controller.signal,
       });
       entry.answerMarkdown = result.text;
       entry.modelDisplay = result.modelDisplay;
@@ -838,6 +1046,8 @@ export default class PlatoReaderPlugin extends Plugin {
       await this.persistCurrentSession();
     } catch (err) {
       entry.error = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.sidebarControllers.delete(entry.id);
     }
     await this.refreshOpenSidebars(true);
   }
@@ -866,6 +1076,17 @@ export default class PlatoReaderPlugin extends Plugin {
       return;
     }
 
+    this.activePopoverController?.abort();
+    const controller = new AbortController();
+    this.activePopoverController = controller;
+    this.lastPopoverRequest = {
+      mode: "explain",
+      captured,
+      simpler,
+      precomputedContext,
+      precomputedSectionDisplay,
+    };
+
     const reqId = ++this.requestCounter;
     this.popover.showLoading({
       selection: captured.text,
@@ -883,7 +1104,7 @@ export default class PlatoReaderPlugin extends Plugin {
         precomputedSectionDisplay,
       );
 
-      if (reqId !== this.requestCounter) return;
+      if (reqId !== this.requestCounter || controller.signal.aborted) return;
       this.popover.updateStatus(simpler ? "Simplifying..." : "Explaining...");
 
       const result = await this.aiService.explain({
@@ -892,9 +1113,10 @@ export default class PlatoReaderPlugin extends Plugin {
         noteTitle: captured.noteTitle,
         simpler,
         settings: this.settings,
+        signal: controller.signal,
       });
 
-      if (reqId !== this.requestCounter) return;
+      if (reqId !== this.requestCounter || controller.signal.aborted) return;
 
       this.activePopover = {
         mode: "explain",
@@ -953,6 +1175,14 @@ export default class PlatoReaderPlugin extends Plugin {
       return;
     }
 
+    this.activePopoverController?.abort();
+    const controller = new AbortController();
+    this.activePopoverController = controller;
+    this.lastPopoverRequest = {
+      mode: "quickAsk",
+      questionText,
+    };
+
     const reqId = ++this.requestCounter;
     const file = this.getTargetMarkdownFile();
     const noteTitle = file?.basename ?? "Quick Ask";
@@ -977,8 +1207,9 @@ export default class PlatoReaderPlugin extends Plugin {
         question: questionText,
         noteContext,
         settings: this.settings,
+        signal: controller.signal,
       });
-      if (reqId !== this.requestCounter) return;
+      if (reqId !== this.requestCounter || controller.signal.aborted) return;
 
       this.activePopover = {
         mode: "quickAsk",

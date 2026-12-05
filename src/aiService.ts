@@ -14,6 +14,13 @@ import {
   buildChainFromLegacyFields,
 } from "./types";
 
+export class RequestAbortedError extends Error {
+  constructor(message = "Stopped by user.") {
+    super(message);
+    this.name = "RequestAbortedError";
+  }
+}
+
 export interface HttpResponseData {
   status: number;
   json: unknown;
@@ -25,7 +32,16 @@ export type HttpRequester = (params: {
   method: "GET" | "POST";
   headers?: Record<string, string>;
   body?: string;
+  signal?: AbortSignal;
 }) => Promise<HttpResponseData>;
+
+export interface OrderedModelCandidate {
+  provider: AIProvider;
+  model: string;
+  key: string;
+  label: string;
+  isPrimary: boolean;
+}
 
 export interface ExplainResult {
   text: string;
@@ -91,6 +107,43 @@ export function hasAnyConfiguredKey(settings: PlatoReaderSettings): boolean {
   return PROVIDER_ORDER.some((p) => getEffectiveKey(settings, p).length > 0);
 }
 
+export function getOrderedModelCandidates(
+  settings: PlatoReaderSettings,
+): OrderedModelCandidate[] {
+  const configuredChain = getEffectiveModelChain(settings);
+  const candidates: OrderedModelCandidate[] = [];
+
+  const addCandidate = (provider: AIProvider, model: string, key: string, isPrimary: boolean) => {
+    const cleanModel = model.trim() || PROVIDERS[provider].defaultModel;
+    if (!key) return;
+    if (!candidates.some((c) => c.provider === provider && c.model === cleanModel)) {
+      candidates.push({
+        provider,
+        model: cleanModel,
+        key,
+        label: `${PROVIDERS[provider].shortDisplayName} • ${cleanModel}`,
+        isPrimary,
+      });
+    }
+  };
+
+  configuredChain.forEach((entry, idx) => {
+    const key = getEffectiveKey(settings, entry.provider);
+    if (key) {
+      addCandidate(entry.provider, entry.model, key, idx === 0);
+    }
+  });
+
+  for (const provider of PROVIDER_ORDER) {
+    const key = getEffectiveKey(settings, provider);
+    if (!key) continue;
+    const model = settings.selectedModels[provider] || PROVIDERS[provider].defaultModel;
+    addCandidate(provider, model, key, candidates.length === 0);
+  }
+
+  return candidates;
+}
+
 export class PlatoAIService {
   private readonly requester: HttpRequester;
 
@@ -104,6 +157,7 @@ export class PlatoAIService {
     noteTitle?: string;
     simpler?: boolean;
     settings: PlatoReaderSettings;
+    signal?: AbortSignal;
   }): Promise<ExplainResult> {
     const { systemPrompt, template } = resolveActivePrompts(params.settings, Boolean(params.simpler));
     const userPrompt = renderPromptTemplate(template, {
@@ -116,6 +170,7 @@ export class PlatoAIService {
       settings: params.settings,
       systemPrompt,
       userPrompt,
+      signal: params.signal,
     });
   }
 
@@ -126,6 +181,7 @@ export class PlatoAIService {
     doubtHistory: DoubtTurn[];
     doubt: string;
     settings: PlatoReaderSettings;
+    signal?: AbortSignal;
   }): Promise<ExplainResult> {
     const systemPrompt =
       params.settings.doubtSystemPrompt.trim() || DEFAULT_DOUBT_SYSTEM_PROMPT;
@@ -148,6 +204,7 @@ export class PlatoAIService {
       settings: params.settings,
       systemPrompt,
       userPrompt,
+      signal: params.signal,
     });
   }
 
@@ -155,6 +212,7 @@ export class PlatoAIService {
     question: string;
     noteContext?: string | null;
     settings: PlatoReaderSettings;
+    signal?: AbortSignal;
   }): Promise<ExplainResult> {
     const systemPrompt =
       params.settings.quickAskSystemPrompt.trim() || DEFAULT_QUICK_ASK_SYSTEM_PROMPT;
@@ -169,6 +227,7 @@ export class PlatoAIService {
       settings: params.settings,
       systemPrompt,
       userPrompt,
+      signal: params.signal,
     });
   }
 
@@ -179,6 +238,7 @@ export class PlatoAIService {
     focusedSelection?: string | null;
     recentEntries: SidebarEntry[];
     settings: PlatoReaderSettings;
+    signal?: AbortSignal;
   }): Promise<ExplainResult> {
     const systemPrompt =
       params.settings.sidebarChatSystemPrompt.trim() || DEFAULT_SIDEBAR_CHAT_SYSTEM_PROMPT;
@@ -212,6 +272,7 @@ export class PlatoAIService {
       settings: params.settings,
       systemPrompt,
       userPrompt: parts.join("\n\n"),
+      signal: params.signal,
     });
   }
 
@@ -267,35 +328,10 @@ export class PlatoAIService {
     settings: PlatoReaderSettings;
     systemPrompt: string;
     userPrompt: string;
+    signal?: AbortSignal;
   }): Promise<ExplainResult> {
-    const { settings, systemPrompt, userPrompt } = params;
-    const configuredChain = getEffectiveModelChain(settings);
-    const candidates: Array<{ provider: AIProvider; model: string; key: string; isPrimary: boolean }> =
-      [];
-
-    const addCandidate = (provider: AIProvider, model: string, key: string, isPrimary: boolean) => {
-      const cleanModel = model.trim() || PROVIDERS[provider].defaultModel;
-      if (!key) return;
-      if (!candidates.some((c) => c.provider === provider && c.model === cleanModel)) {
-        candidates.push({ provider, model: cleanModel, key, isPrimary });
-      }
-    };
-
-    // 1. Follow the user's explicit fallback hierarchy in exact order
-    configuredChain.forEach((entry, idx) => {
-      const key = getEffectiveKey(settings, entry.provider);
-      if (key) {
-        addCandidate(entry.provider, entry.model, key, idx === 0);
-      }
-    });
-
-    // 2. Last-resort safety net: any other configured provider key not already in the chain
-    for (const provider of PROVIDER_ORDER) {
-      const key = getEffectiveKey(settings, provider);
-      if (!key) continue;
-      const model = settings.selectedModels[provider] || PROVIDERS[provider].defaultModel;
-      addCandidate(provider, model, key, candidates.length === 0);
-    }
+    const { settings, systemPrompt, userPrompt, signal } = params;
+    const candidates = getOrderedModelCandidates(settings);
 
     if (candidates.length === 0) {
       throw new Error(
@@ -305,6 +341,9 @@ export class PlatoAIService {
 
     let firstError: Error | null = null;
     for (const candidate of candidates) {
+      if (signal?.aborted) {
+        throw new RequestAbortedError();
+      }
       try {
         const text = await this.callProvider({
           provider: candidate.provider,
@@ -313,16 +352,19 @@ export class PlatoAIService {
           systemPrompt,
           userPrompt,
           temperature: settings.temperature,
+          signal,
         });
-        const baseDisplay = `${PROVIDERS[candidate.provider].shortDisplayName} • ${candidate.model}`;
         return {
           text,
-          modelDisplay: candidate.isPrimary ? baseDisplay : `${baseDisplay} [Fallback]`,
+          modelDisplay: candidate.isPrimary ? candidate.label : `${candidate.label} [Fallback]`,
           fallbackUsed: candidate.isPrimary
             ? null
             : `${PROVIDERS[candidate.provider].shortDisplayName} (${candidate.model})`,
         };
       } catch (err) {
+        if (err instanceof RequestAbortedError || signal?.aborted) {
+          throw err instanceof RequestAbortedError ? err : new RequestAbortedError();
+        }
         if (!firstError) {
           firstError = err instanceof Error ? err : new Error(String(err));
         }
@@ -339,6 +381,7 @@ export class PlatoAIService {
     systemPrompt: string;
     userPrompt: string;
     temperature: number;
+    signal?: AbortSignal;
   }): Promise<string> {
     switch (params.provider) {
       case "gemini":
@@ -377,6 +420,7 @@ export class PlatoAIService {
     systemPrompt: string;
     userPrompt: string;
     temperature: number;
+    signal?: AbortSignal;
   }): Promise<string> {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
       params.model,
@@ -391,6 +435,7 @@ export class PlatoAIService {
         contents: [{ role: "user", parts: [{ text: params.userPrompt }] }],
         generationConfig: { temperature: params.temperature },
       }),
+      signal: params.signal,
     });
 
     const data = this.parseJsonObject(res);
@@ -419,6 +464,7 @@ export class PlatoAIService {
     userPrompt: string;
     temperature: number;
     extraHeaders?: Record<string, string>;
+    signal?: AbortSignal;
   }): Promise<string> {
     const res = await this.requester({
       url: params.url,
@@ -430,12 +476,13 @@ export class PlatoAIService {
       },
       body: JSON.stringify({
         model: params.model,
+        temperature: params.temperature,
         messages: [
           { role: "system", content: params.systemPrompt },
           { role: "user", content: params.userPrompt },
         ],
-        temperature: params.temperature,
       }),
+      signal: params.signal,
     });
 
     const data = this.parseJsonObject(res);
