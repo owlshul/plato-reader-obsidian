@@ -1,9 +1,9 @@
 {
   "id": "plato-reader",
   "name": "PlatoReader",
-  "version": "1.4.0",
+  "version": "2.0.0",
   "minAppVersion": "1.5.0",
-  "description": "Highlight any phrase in your Markdown notes for an instant, minimal, context-aware explanation — synced with PlatoReader.",
+  "description": "Unified reading, visual research & Google AI Mode companion for Obsidian: Explain with context, search Google Images/Wikimedia, scan notes for visuals, and capture clean Markdown notes.",
   "author": "Anshul",
   "isDesktopOnly": false
 }

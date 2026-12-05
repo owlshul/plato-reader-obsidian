@@ -174,6 +174,15 @@ export class PlatoAIService {
     });
   }
 
+  async runPrompt(params: {
+    systemPrompt: string;
+    userPrompt: string;
+    settings: PlatoReaderSettings;
+    signal?: AbortSignal;
+  }): Promise<ExplainResult> {
+    return this.executeWithFallback(params);
+  }
+
   async answerDoubt(params: {
     selection: string;
     pageContext: string | null;

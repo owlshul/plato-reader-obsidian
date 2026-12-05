@@ -1,3 +1,10 @@
+import {
+  AiModePromptTag,
+  DEFAULT_AI_MODE_PROMPT_TAGS,
+  DEFAULT_QUICK_IMAGE_TAGS,
+  ImageEmbedMode,
+} from "./visualTypes";
+
 export type AIProvider = "groq" | "gemini" | "openrouter" | "openai";
 
 export type DisplayMode = "popover" | "sidebar";
@@ -226,6 +233,29 @@ export interface PlatoReaderSettings {
   temperature: number;
   defaultPinned: boolean;
   history: SidebarSession[];
+  // Integrated Visuals & Google Search settings
+  visualEmbedMode: ImageEmbedMode;
+  visualEmbedAsGallery: boolean;
+  visualImageWidthPx: number;
+  visualMaxImagesPerNote: number;
+  visualAttachmentsFolder: string;
+  visualIncludeCaptions: boolean;
+  visualIncludeSourceLinks: boolean;
+  visualCaptionPrefix: string;
+  visualQuickSearchSuffix: string;
+  visualQuickSearchTags: string[];
+  visualAiModePromptTags: AiModePromptTag[];
+  visualEnableWikipedia: boolean;
+  visualEnableWikimedia: boolean;
+  visualEnableDuckDuckGo: boolean;
+  visualEnableOpenverse: boolean;
+  visualEnableBrave: boolean;
+  visualBraveApiKey: string;
+  visualEnableSerper: boolean;
+  visualSerperApiKey: string;
+  visualEnableSearxng: boolean;
+  visualSearxngUrl: string;
+  migratedVisualIllustrator?: boolean;
 }
 
 export function createDefaultSettings(): PlatoReaderSettings {
@@ -268,6 +298,27 @@ export function createDefaultSettings(): PlatoReaderSettings {
     temperature: 0.3,
     defaultPinned: true,
     history: [],
+    visualEmbedMode: "url",
+    visualEmbedAsGallery: true,
+    visualImageWidthPx: 420,
+    visualMaxImagesPerNote: 4,
+    visualAttachmentsFolder: "attachments/visuals",
+    visualIncludeCaptions: true,
+    visualIncludeSourceLinks: true,
+    visualCaptionPrefix: "Figure:",
+    visualQuickSearchSuffix: "visual",
+    visualQuickSearchTags: [...DEFAULT_QUICK_IMAGE_TAGS],
+    visualAiModePromptTags: DEFAULT_AI_MODE_PROMPT_TAGS.map((t) => ({ ...t })),
+    visualEnableWikipedia: true,
+    visualEnableWikimedia: true,
+    visualEnableDuckDuckGo: true,
+    visualEnableOpenverse: true,
+    visualEnableBrave: false,
+    visualBraveApiKey: "",
+    visualEnableSerper: false,
+    visualSerperApiKey: "",
+    visualEnableSearxng: false,
+    visualSearxngUrl: "",
   };
 }
 

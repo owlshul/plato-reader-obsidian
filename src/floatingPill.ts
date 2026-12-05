@@ -1,3 +1,5 @@
+export type PillAction = "explain" | "images" | "ai-mode";
+
 export interface SelectionAnchorRect {
   left: number;
   right: number;
@@ -36,9 +38,7 @@ export function computePillPosition(params: {
     return { x: Math.round(x), y: Math.round(y) };
   }
 
-  // On iPadOS, the native Copy / Look Up / Translate bar is ~46px tall and appears
-  // within [rect.top - 56, rect.top - 4] OR [rect.bottom + 4, rect.bottom + 56].
-  // Leave a 60px buffer so our pill clears the native edit callout on either side.
+  // On iPadOS, leave clearance for the native Copy / Look Up / Translate bar
   const nativeCalloutClearance = 60;
   const belowClearY = rect.bottom + nativeCalloutClearance;
   const aboveClearY = rect.top - nativeCalloutClearance - pillHeight;
@@ -76,60 +76,65 @@ export function computePillPosition(params: {
 
 export class FloatingExplainPill {
   private el: HTMLDivElement;
-  private button: HTMLButtonElement;
-  private onExplainClick: () => void;
+  private onAction: (action: PillAction) => void;
   private visible = false;
   private lastTouchActivateAt = 0;
 
-  constructor(onExplainClick: () => void) {
-    this.onExplainClick = onExplainClick;
+  constructor(onAction: (action: PillAction) => void) {
+    this.onAction = onAction;
 
     this.el = document.createElement("div");
     this.el.className = "plato-floating-pill";
     this.el.setAttribute("role", "dialog");
-    this.el.setAttribute("aria-label", "PlatoReader Explain");
+    this.el.setAttribute("aria-label", "PlatoReader Actions");
 
-    this.button = document.createElement("button");
-    this.button.type = "button";
-    this.button.className = "plato-floating-pill-btn";
-    this.button.textContent = "Explain";
+    const addActionButton = (label: string, action: PillAction, title: string, extraCls = "") => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `plato-floating-pill-btn${extraCls ? ` ${extraCls}` : ""}`;
+      btn.textContent = label;
+      btn.title = title;
 
-    const triggerExplain = () => {
-      this.hide();
-      this.onExplainClick();
+      const trigger = () => {
+        this.hide();
+        this.onAction(action);
+      };
+
+      // Prevent mousedown/touchstart from clearing editor selection
+      btn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+
+      btn.addEventListener(
+        "touchstart",
+        (e) => {
+          e.stopPropagation();
+        },
+        { passive: true },
+      );
+
+      btn.addEventListener("touchend", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.lastTouchActivateAt = Date.now();
+        trigger();
+      });
+
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (Date.now() - this.lastTouchActivateAt < 500) return;
+        trigger();
+      });
+
+      this.el.appendChild(btn);
     };
 
-    // Prevent mouseDown/touchstart from clearing the active selection inside CodeMirror or Reading View
-    this.button.addEventListener("mousedown", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-    });
+    addActionButton("Explain", "explain", "Explain selected text with PlatoReader AI", "is-primary-action");
+    addActionButton("Images", "images", "Find visuals on Google Images");
+    addActionButton("AI Mode", "ai-mode", "Stage selection in Google AI Mode");
 
-    this.button.addEventListener(
-      "touchstart",
-      (e) => {
-        e.stopPropagation();
-      },
-      { passive: true },
-    );
-
-    this.button.addEventListener("touchend", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.lastTouchActivateAt = Date.now();
-      triggerExplain();
-    });
-
-    this.button.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      if (Date.now() - this.lastTouchActivateAt < 500) {
-        return;
-      }
-      triggerExplain();
-    });
-
-    this.el.appendChild(this.button);
     document.body.appendChild(this.el);
   }
 
@@ -138,8 +143,8 @@ export class FloatingExplainPill {
     preferClearOfNativeMenu = false,
     avoidRect?: SelectionAnchorRect | null,
   ): void {
-    const pillWidth = preferClearOfNativeMenu ? 96 : 86;
-    const pillHeight = preferClearOfNativeMenu ? 34 : 28;
+    const pillWidth = preferClearOfNativeMenu ? 248 : 228;
+    const pillHeight = preferClearOfNativeMenu ? 34 : 30;
     const vv = window.visualViewport;
     const viewportWidth = vv?.width ?? window.innerWidth;
     const viewportHeight = vv?.height ?? window.innerHeight;

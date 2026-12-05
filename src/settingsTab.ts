@@ -2,6 +2,11 @@ import { App, Notice, Platform, PluginSettingTab, Setting } from "obsidian";
 import type PlatoReaderPlugin from "./main";
 import { importFromPlatoReaderDesktop } from "./platoConfigImporter";
 import {
+  DEFAULT_AI_MODE_PROMPT_TAGS,
+  DEFAULT_QUICK_IMAGE_TAGS,
+  ImageEmbedMode,
+} from "./visualTypes";
+import {
   AIProvider,
   DEFAULT_DOUBT_SYSTEM_PROMPT,
   DEFAULT_MODELS,
@@ -497,7 +502,7 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
     containerEl.createEl("h3", { text: "Behavior & Note Context" });
 
     new Setting(containerEl)
-      .setName("Show floating Explain pill on highlight")
+      .setName("Show floating pill on highlight (Explain | Images | AI Mode)")
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.enableFloatingPill).onChange(async (val) => {
           this.plugin.settings.enableFloatingPill = val;
@@ -550,6 +555,161 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
           }
         }),
       );
+
+    // 6. Visuals & Search
+    containerEl.createEl("h3", { text: "Visuals & Search" });
+
+    new Setting(containerEl)
+      .setName("Image insertion mode")
+      .setDesc("Remote URLs embed directly with 0 KB vault storage; Download saves copies locally.")
+      .addDropdown((dd) => {
+        dd.addOption("url", "Remote URLs (0 KB stored)");
+        dd.addOption("download", "Download files into vault");
+        dd.setValue(this.plugin.settings.visualEmbedMode);
+        dd.onChange(async (val) => {
+          this.plugin.settings.visualEmbedMode = val as ImageEmbedMode;
+          await this.plugin.saveSettings();
+        });
+      });
+
+    new Setting(containerEl)
+      .setName("Swipeable gallery for multiple candidates")
+      .setDesc("When auto-illustrating a note, keep alternate images browsable inside a visual-gallery block.")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.visualEmbedAsGallery).onChange(async (val) => {
+          this.plugin.settings.visualEmbedAsGallery = val;
+          await this.plugin.saveSettings();
+        }),
+      );
+
+    new Setting(containerEl)
+      .setName("Default image width (px)")
+      .addText((text) =>
+        text.setValue(String(this.plugin.settings.visualImageWidthPx)).onChange(async (val) => {
+          const parsed = Number.parseInt(val, 10);
+          if (!Number.isNaN(parsed) && parsed >= 180 && parsed <= 1200) {
+            this.plugin.settings.visualImageWidthPx = parsed;
+            await this.plugin.saveSettings();
+          }
+        }),
+      );
+
+    new Setting(containerEl)
+      .setName("Max visuals per note scan")
+      .addText((text) =>
+        text.setValue(String(this.plugin.settings.visualMaxImagesPerNote)).onChange(async (val) => {
+          const parsed = Number.parseInt(val, 10);
+          if (!Number.isNaN(parsed) && parsed >= 1 && parsed <= 10) {
+            this.plugin.settings.visualMaxImagesPerNote = parsed;
+            await this.plugin.saveSettings();
+          }
+        }),
+      );
+
+    new Setting(containerEl)
+      .setName("Quick image filter tags")
+      .setDesc("Comma-separated tags shown as toggle chips in the Images tab (can also be edited inline).")
+      .addText((text) =>
+        text
+          .setPlaceholder(DEFAULT_QUICK_IMAGE_TAGS.join(", "))
+          .setValue(this.plugin.settings.visualQuickSearchTags.join(", "))
+          .onChange(async (val) => {
+            this.plugin.settings.visualQuickSearchTags = val
+              .split(",")
+              .map((t) => t.trim())
+              .filter(Boolean);
+            await this.plugin.saveSettings();
+            this.plugin.refreshSidebarVisualTags();
+          }),
+      );
+
+    const advancedVisuals = containerEl.createEl("details", { cls: "plato-advanced-box" });
+    advancedVisuals.createEl("summary", { text: "Advanced Visual Sources, Captions & AI Mode Prompts" });
+
+    new Setting(advancedVisuals)
+      .setName("Include image captions")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.visualIncludeCaptions).onChange(async (val) => {
+          this.plugin.settings.visualIncludeCaptions = val;
+          await this.plugin.saveSettings();
+        }),
+      );
+
+    new Setting(advancedVisuals)
+      .setName("Include source links")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.visualIncludeSourceLinks).onChange(async (val) => {
+          this.plugin.settings.visualIncludeSourceLinks = val;
+          await this.plugin.saveSettings();
+        }),
+      );
+
+    new Setting(advancedVisuals)
+      .setName("Local downloads folder")
+      .addText((text) =>
+        text
+          .setValue(this.plugin.settings.visualAttachmentsFolder)
+          .onChange(async (val) => {
+            this.plugin.settings.visualAttachmentsFolder = val.trim() || "attachments/visuals";
+            await this.plugin.saveSettings();
+          }),
+      );
+
+    new Setting(advancedVisuals)
+      .setName("AI Mode prompt lenses")
+      .setDesc("One per line formatted as Label: prompt text")
+      .addTextArea((ta) => {
+        ta.inputEl.rows = 5;
+        ta.inputEl.style.width = "100%";
+        ta.setValue(
+          this.plugin.settings.visualAiModePromptTags
+            .map((t) => `${t.label}: ${t.prompt}`)
+            .join("\n"),
+        );
+        ta.onChange(async (val) => {
+          const parsed = val
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean)
+            .map((line) => {
+              const colon = line.indexOf(":");
+              if (colon > 0) {
+                return {
+                  label: line.slice(0, colon).trim(),
+                  prompt: line.slice(colon + 1).trim(),
+                };
+              }
+              return { label: line.slice(0, 18), prompt: line };
+            })
+            .filter((t) => t.label && t.prompt);
+          this.plugin.settings.visualAiModePromptTags =
+            parsed.length > 0 ? parsed : DEFAULT_AI_MODE_PROMPT_TAGS.map((t) => ({ ...t }));
+          await this.plugin.saveSettings();
+          this.plugin.refreshSidebarVisualTags();
+        });
+      });
+
+    new Setting(advancedVisuals)
+      .setName("Brave Search API key (optional)")
+      .addText((text) => {
+        text.inputEl.type = "password";
+        text.setValue(this.plugin.settings.visualBraveApiKey).onChange(async (val) => {
+          this.plugin.settings.visualBraveApiKey = val.trim();
+          this.plugin.settings.visualEnableBrave = Boolean(val.trim());
+          await this.plugin.saveSettings();
+        });
+      });
+
+    new Setting(advancedVisuals)
+      .setName("Serper API key (optional)")
+      .addText((text) => {
+        text.inputEl.type = "password";
+        text.setValue(this.plugin.settings.visualSerperApiKey).onChange(async (val) => {
+          this.plugin.settings.visualSerperApiKey = val.trim();
+          this.plugin.settings.visualEnableSerper = Boolean(val.trim());
+          await this.plugin.saveSettings();
+        });
+      });
   }
 
   private getModelOptions(provider: AIProvider) {

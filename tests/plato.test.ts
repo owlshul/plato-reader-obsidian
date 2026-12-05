@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PlatoAIService, renderPromptTemplate, resolveActivePrompts } from "../src/aiService.ts";
-import { extractNoteContext, findSelectionOffsetsInMarkdown } from "../src/context.ts";
+import {
+  extractNoteContext,
+  findSelectionOffsetsInMarkdown,
+  insertCollapsedCalloutBelowSelection,
+} from "../src/context.ts";
+import { extractJsonArray } from "../src/visualConceptExtractor.ts";
+import { insertVisualsIntoMarkdown } from "../src/visualInserter.ts";
+import {
+  cleanExtractedAiModeText,
+  cleanSelectionQuery,
+  toggleQueryFragment,
+} from "../src/visualQueryHelpers.ts";
 import { computePillPosition } from "../src/floatingPill.ts";
 import { importFromPlatoReaderDesktop } from "../src/platoConfigImporter.ts";
 import { createDefaultSettings } from "../src/types.ts";
@@ -263,4 +274,48 @@ test("PlatoAIService chatInSidebar includes focusedSelection along with noteCont
   assert.ok(sentBody.includes("reifies"));
   assert.ok(sentBody.includes("Problem-solving theory reifies existing structures."));
   assert.ok(res.text.includes("Reification"));
+});
+
+test("visual integration helpers clean AI Mode text, toggle tags, and place callouts/images safely", () => {
+  const cleaned = cleanExtractedAiModeText(
+    "Open sidebarNew threadAI Mode reply for UT Model: [Highlight start] ## Two Tiers\n**Delhi** has a legislature. [Highlight end]\nAI can make mistakes, so double-check responses",
+    "UT Model",
+  );
+  assert.equal(cleaned, "## Two Tiers\n**Delhi** has a legislature.");
+
+  const first = toggleQueryFragment("Basic Structure Doctrine", "diagram");
+  assert.equal(first.next, "Basic Structure Doctrine diagram");
+  const second = toggleQueryFragment(first.next, "diagram");
+  assert.equal(second.next, "Basic Structure Doctrine");
+
+  assert.equal(cleanSelectionQuery("## ==**Justice**== as fairness", "diagram"), "Justice as fairness diagram");
+  assert.deepEqual(extractJsonArray("```json\n[{\"concept\":\"Polis\"}]\n```"), [{ concept: "Polis" }]);
+
+  const note = [
+    "#### The Union Territory Model",
+    "Beyond full states, India created Union Territories for special regions.",
+    "",
+    "Next section.",
+  ].join("\n");
+  const selected = "#### The Union Territory Model\nBeyond full states, India created Union Territories for special regions.";
+  const updated = insertCollapsedCalloutBelowSelection({
+    noteText: note,
+    selection: selected,
+    title: "Google AI Mode: UT Model",
+    bodyMarkdown: cleaned,
+    calloutType: "INFO",
+  });
+  assert.ok(updated.indexOf("> [!INFO]- Google AI Mode: UT Model") > updated.indexOf("for special regions."));
+
+  const visualRes = insertVisualsIntoMarkdown(note, [
+    {
+      concept: "UT Map",
+      anchorHeading: "The Union Territory Model",
+      imageUrl: "https://example.com/ut-map.png",
+      widthPx: 420,
+      includeCaptions: true,
+    },
+  ]);
+  assert.equal(visualRes.insertedCount, 1);
+  assert.ok(visualRes.content.includes("![UT Map|420](https://example.com/ut-map.png)"));
 });

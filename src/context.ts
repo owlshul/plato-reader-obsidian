@@ -47,6 +47,24 @@ export function findSelectionOffsetsInMarkdown(
     return { start: exactIdx, end: exactIdx + trimmed.length };
   }
 
+  // For multi-line selections, find start of first line and end of last line
+  const rawLines = trimmed
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  if (rawLines.length > 1) {
+    const firstRange = findSelectionOffsetsInMarkdown(noteText, rawLines[0]);
+    const tailText = firstRange ? noteText.slice(firstRange.start) : noteText;
+    const lastRange = findSelectionOffsetsInMarkdown(tailText, rawLines[rawLines.length - 1]);
+    if (lastRange) {
+      const tailOffset = firstRange ? firstRange.start : 0;
+      return {
+        start: firstRange ? firstRange.start : tailOffset + lastRange.start,
+        end: tailOffset + lastRange.end,
+      };
+    }
+  }
+
   // Fallback: match first few significant words across markdown syntax/whitespace differences
   const words = trimmed
     .split(/\s+/)

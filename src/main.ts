@@ -7,10 +7,15 @@ import {
 } from "./aiService";
 import { extractNoteContext, insertCollapsedCalloutBelowSelection } from "./context";
 import { ExplanationPopover } from "./explanationPopover";
-import { FloatingExplainPill, SelectionAnchorRect } from "./floatingPill";
+import { FloatingExplainPill, PillAction, SelectionAnchorRect } from "./floatingPill";
 import { importFromPlatoReaderDesktop } from "./platoConfigImporter";
 import { PlatoReaderSettingTab } from "./settingsTab";
-import { PLATO_SIDEBAR_VIEW_TYPE, PlatoSidebarView } from "./sidebarView";
+import {
+  PLATO_SIDEBAR_VIEW_TYPE,
+  PlatoSidebarMode,
+  PlatoSidebarView,
+  SidebarQueryGroup,
+} from "./sidebarView";
 import {
   AIProvider,
   DoubtTurn,
@@ -22,6 +27,26 @@ import {
   createDefaultSettings,
   syncLegacyFieldsFromChain,
 } from "./types";
+import { analyzeNoteForVisuals } from "./visualConceptExtractor";
+import { renderVisualGalleryBlock } from "./visualGallery";
+import { findCandidatesForSuggestion, rankCandidatesLocally } from "./visualImageSearch";
+import {
+  inferExtensionFromUrlOrMime,
+  insertVisualsIntoMarkdown,
+  slugifyFilename,
+  type VisualInsertOperation,
+} from "./visualInserter";
+import { cleanExtractedAiModeText } from "./visualQueryHelpers";
+import { VisualPreviewModal } from "./visualReviewModal";
+import {
+  DEFAULT_AI_MODE_PROMPT_TAGS,
+  DEFAULT_QUICK_IMAGE_TAGS,
+  type GallerySlide,
+  type HttpRequestFn,
+  type ImageCandidate,
+  type PlannedVisualItem,
+  type VisualSearchConfig,
+} from "./visualTypes";
 
 interface CapturedSelection {
   text: string;
@@ -73,7 +98,30 @@ export default class PlatoReaderPlugin extends Plugin {
     precomputedSectionDisplay?: string;
     questionText?: string;
   } | null = null;
+  private isRunningVisualScan = false;
   private sidebarControllers = new Map<string, AbortController>();
+
+  private readonly visualHttp: HttpRequestFn = async ({ url, method = "GET", headers, body }) => {
+    const res = await requestUrl({
+      url,
+      method,
+      headers,
+      body,
+      throw: false,
+    });
+    let json: unknown = null;
+    try {
+      json = res.json;
+    } catch {
+      json = null;
+    }
+    return {
+      status: res.status,
+      text: res.text ?? "",
+      json,
+      arrayBuffer: res.arrayBuffer,
+    };
+  };
 
   async onload(): Promise<void> {
     await this.loadSettings();
@@ -192,13 +240,47 @@ export default class PlatoReaderPlugin extends Plugin {
         onOpenSettings: () => {
           this.openPluginSettings();
         },
+        getSettings: () => this.settings,
+        getSearchConfig: () => this.buildVisualSearchConfig(),
+        http: this.visualHttp,
+        onInsertVisualCandidate: async (candidate, query, group) => {
+          await this.insertQuickVisualCandidate(candidate, query, group);
+        },
+        onInsertAiTextToNote: async (aiText, queryHint) => {
+          await this.insertAiModeTextIntoNote(aiText, queryHint);
+        },
+        onExtractNoteVisualGroups: async () => this.extractSidebarVisualGroups(),
+        onOpenFullNoteIllustrator: async () => {
+          await this.illustrateActiveNote(true);
+        },
+        onJumpToAnchor: async (group) => {
+          await this.jumpToNoteSection(group);
+        },
+        onSaveQuickTags: async (tags) => {
+          this.settings.visualQuickSearchTags = tags;
+          await this.saveSettings();
+        },
+        onSaveAiModeTags: async (tags) => {
+          this.settings.visualAiModePromptTags = tags;
+          await this.saveSettings();
+        },
       });
     });
 
-    this.pill = new FloatingExplainPill(() => {
+    this.registerMarkdownCodeBlockProcessor("visual-gallery", (source, el, ctx) => {
+      renderVisualGalleryBlock(this.app, source, el, ctx, this.settings.visualImageWidthPx);
+    });
+
+    this.pill = new FloatingExplainPill((action: PillAction) => {
       const captured = this.captureActiveSelection() ?? this.pendingSelection;
-      if (captured) {
+      if (!captured) return;
+      this.sidebarFocusedSelection = captured;
+      if (action === "explain") {
         void this.handleExplainTrigger(captured);
+      } else if (action === "images") {
+        void this.openSidebarInMode("images", captured.text);
+      } else if (action === "ai-mode") {
+        void this.openSidebarInMode("ai-mode", captured.text);
       }
     });
 
@@ -328,6 +410,34 @@ export default class PlatoReaderPlugin extends Plugin {
       },
     });
 
+    this.addCommand({
+      id: "open-images-tab",
+      name: "Search Visuals & Google Images (for selection)",
+      callback: () => {
+        const captured = this.captureActiveSelection();
+        if (captured) this.sidebarFocusedSelection = captured;
+        void this.openSidebarInMode("images", captured?.text ?? "");
+      },
+    });
+
+    this.addCommand({
+      id: "open-ai-mode-tab",
+      name: "Ask Google AI Mode (stage selection)",
+      callback: () => {
+        const captured = this.captureActiveSelection();
+        if (captured) this.sidebarFocusedSelection = captured;
+        void this.openSidebarInMode("ai-mode", captured?.text ?? "");
+      },
+    });
+
+    this.addCommand({
+      id: "illustrate-note-visuals",
+      name: "Auto-illustrate current note (AI Visuals)",
+      callback: () => {
+        void this.illustrateActiveNote(true);
+      },
+    });
+
     this.registerEvent(
       this.app.workspace.on("editor-menu", (menu: Menu, editor: Editor) => {
         const sel = editor.getSelection().trim();
@@ -341,6 +451,26 @@ export default class PlatoReaderPlugin extends Plugin {
               if (captured) {
                 void this.handleExplainTrigger(captured);
               }
+            });
+        });
+        menu.addItem((item) => {
+          item
+            .setTitle("Find Images (PlatoReader)")
+            .setIcon("image")
+            .onClick(() => {
+              const captured = this.captureActiveSelection();
+              if (captured) this.sidebarFocusedSelection = captured;
+              void this.openSidebarInMode("images", sel);
+            });
+        });
+        menu.addItem((item) => {
+          item
+            .setTitle("Google AI Mode (PlatoReader)")
+            .setIcon("sparkles")
+            .onClick(() => {
+              const captured = this.captureActiveSelection();
+              if (captured) this.sidebarFocusedSelection = captured;
+              void this.openSidebarInMode("ai-mode", sel);
             });
         });
       }),
@@ -460,6 +590,12 @@ export default class PlatoReaderPlugin extends Plugin {
       selectedModels: { ...defaults.selectedModels, ...(loaded?.selectedModels ?? {}) },
       cachedModels: { ...defaults.cachedModels, ...(loaded?.cachedModels ?? {}) },
       history: Array.isArray(loaded?.history) ? loaded.history : [],
+      visualQuickSearchTags: Array.isArray(loaded?.visualQuickSearchTags)
+        ? loaded.visualQuickSearchTags
+        : [...DEFAULT_QUICK_IMAGE_TAGS],
+      visualAiModePromptTags: Array.isArray(loaded?.visualAiModePromptTags)
+        ? loaded.visualAiModePromptTags
+        : DEFAULT_AI_MODE_PROMPT_TAGS.map((t) => ({ ...t })),
     };
 
     if (!Array.isArray(loaded?.modelChain) || loaded.modelChain.length === 0) {
@@ -468,13 +604,25 @@ export default class PlatoReaderPlugin extends Plugin {
       syncLegacyFieldsFromChain(this.settings);
     }
 
+    let changed = false;
     if (!hasAnyConfiguredKey(this.settings)) {
-      const imported = importFromPlatoReaderDesktop(this.settings, {
-        overwritePrompts: !loaded,
-      });
-      if (imported) {
-        await this.saveData(this.settings);
+      changed = Boolean(
+        importFromPlatoReaderDesktop(this.settings, {
+          overwritePrompts: !loaded,
+        }),
+      );
+    }
+
+    if (!this.settings.migratedVisualIllustrator) {
+      const migrated = await this.tryMigrateVisualIllustratorData();
+      this.settings.migratedVisualIllustrator = true;
+      if (migrated || !loaded?.migratedVisualIllustrator) {
+        changed = true;
       }
+    }
+
+    if (changed) {
+      await this.saveData(this.settings);
     }
   }
 
@@ -1299,5 +1447,497 @@ export default class PlatoReaderPlugin extends Plugin {
       settingApi.open();
       settingApi.openTabById(this.manifest.id);
     }
+  }
+
+  refreshSidebarVisualTags(): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(PLATO_SIDEBAR_VIEW_TYPE)) {
+      if (leaf.view instanceof PlatoSidebarView) {
+        leaf.view.refreshVisualTags();
+      }
+    }
+  }
+
+  async openSidebarInMode(mode: PlatoSidebarMode, queryText = ""): Promise<void> {
+    const view = await this.openSidebar();
+    if (!view) return;
+    if (queryText.trim()) {
+      view.openForSelection(queryText, mode);
+    } else {
+      view.setMode(mode);
+    }
+  }
+
+  private buildVisualSearchConfig(): VisualSearchConfig {
+    return {
+      enableWikipedia: this.settings.visualEnableWikipedia,
+      enableWikimedia: this.settings.visualEnableWikimedia,
+      enableDuckDuckGo: this.settings.visualEnableDuckDuckGo,
+      enableOpenverse: this.settings.visualEnableOpenverse,
+      enableBrave: this.settings.visualEnableBrave && Boolean(this.settings.visualBraveApiKey.trim()),
+      braveApiKey: this.settings.visualBraveApiKey,
+      enableSerper: this.settings.visualEnableSerper && Boolean(this.settings.visualSerperApiKey.trim()),
+      serperApiKey: this.settings.visualSerperApiKey,
+      enableSearxng: this.settings.visualEnableSearxng && Boolean(this.settings.visualSearxngUrl.trim()),
+      searxngUrl: this.settings.visualSearxngUrl,
+    };
+  }
+
+  private async tryMigrateVisualIllustratorData(): Promise<boolean> {
+    try {
+      const oldDataPath = ".obsidian/plugins/visual-note-illustrator/data.json";
+      if (!(await this.app.vault.adapter.exists(oldDataPath))) return false;
+      const raw = await this.app.vault.adapter.read(oldDataPath);
+      const old = JSON.parse(raw) as Record<string, unknown>;
+      if (!old || typeof old !== "object") return false;
+
+      if (Array.isArray(old.quickSearchTags) && old.quickSearchTags.length > 0) {
+        this.settings.visualQuickSearchTags = old.quickSearchTags.map((t) => String(t).trim()).filter(Boolean);
+      }
+      if (Array.isArray(old.aiModePromptTags) && old.aiModePromptTags.length > 0) {
+        this.settings.visualAiModePromptTags = old.aiModePromptTags
+          .map((t: unknown) => {
+            const o = t as { label?: unknown; prompt?: unknown };
+            return { label: String(o?.label ?? "").trim(), prompt: String(o?.prompt ?? "").trim() };
+          })
+          .filter((t) => t.label && t.prompt);
+      }
+      if (typeof old.imageWidthPx === "number") {
+        this.settings.visualImageWidthPx = old.imageWidthPx;
+      }
+      if (typeof old.embedAsGallery === "boolean") {
+        this.settings.visualEmbedAsGallery = old.embedAsGallery;
+      }
+      if (old.imageEmbedMode === "url" || old.imageEmbedMode === "download") {
+        this.settings.visualEmbedMode = old.imageEmbedMode;
+      }
+      if (typeof old.attachmentsFolder === "string" && old.attachmentsFolder.trim()) {
+        this.settings.visualAttachmentsFolder = old.attachmentsFolder.trim();
+      }
+      if (typeof old.maxImagesPerNote === "number") {
+        this.settings.visualMaxImagesPerNote = old.maxImagesPerNote;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async extractSidebarVisualGroups(): Promise<SidebarQueryGroup[]> {
+    const file = this.getTargetMarkdownFile();
+    if (!file) {
+      throw new Error("Open a Markdown note first.");
+    }
+    if (!hasAnyConfiguredKey(this.settings)) {
+      throw new Error("Configure at least one AI API key in PlatoReader Settings first.");
+    }
+    const content = await this.app.vault.read(file);
+    const suggestions = await analyzeNoteForVisuals({
+      noteTitle: file.basename,
+      markdownContent: content,
+      maxImages: Math.min(6, Math.max(2, this.settings.visualMaxImagesPerNote)),
+      settings: this.settings,
+      aiService: this.aiService,
+    });
+    return suggestions.map((s) => ({
+      concept: s.concept,
+      query: s.primarySearchQuery || s.searchQueries[0] || s.concept,
+      anchorHeading: s.anchorHeading,
+      anchorSnippet: s.anchorSnippet,
+      notePath: file.path,
+    }));
+  }
+
+  private async jumpToNoteSection(group: SidebarQueryGroup): Promise<void> {
+    const file = group.notePath
+      ? (this.app.vault.getAbstractFileByPath(group.notePath) as TFile | null)
+      : this.getTargetMarkdownFile();
+    if (!file) return;
+
+    const mdLeaves = this.app.workspace.getLeavesOfType("markdown");
+    let leaf = mdLeaves.find((l) => (l.view as MarkdownView).file?.path === file.path);
+    if (!leaf) {
+      leaf = mdLeaves[0] ?? this.app.workspace.getLeaf(false);
+      await leaf.openFile(file);
+    }
+    this.app.workspace.setActiveLeaf(leaf, { focus: true });
+
+    const content = await this.app.vault.read(file);
+    const lines = content.split(/\r?\n/);
+    const norm = (s: string) =>
+      s
+        .toLowerCase()
+        .replace(/[*_`#=[\]()>-]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    let matchLine = -1;
+    if (group.anchorHeading) {
+      const hNeedle = norm(group.anchorHeading);
+      if (hNeedle) {
+        matchLine = lines.findIndex((l) => {
+          const ln = norm(l);
+          return Boolean(ln && (ln === hNeedle || ln.includes(hNeedle)));
+        });
+      }
+    }
+    if (matchLine < 0 && group.anchorSnippet) {
+      const sNeedle = norm(group.anchorSnippet).slice(0, 60);
+      if (sNeedle.length >= 8) {
+        matchLine = lines.findIndex((l) => norm(l).includes(sNeedle));
+      }
+    }
+    if (matchLine < 0) return;
+
+    const view = leaf.view;
+    if (view instanceof MarkdownView && view.getMode() === "source") {
+      const lineLen = lines[matchLine]?.length ?? 0;
+      view.editor.setSelection({ line: matchLine, ch: 0 }, { line: matchLine, ch: lineLen });
+      view.editor.scrollIntoView(
+        { from: { line: Math.max(0, matchLine - 2), ch: 0 }, to: { line: matchLine + 2, ch: lineLen } },
+        true,
+      );
+    } else {
+      await leaf.openFile(file, { eState: { line: matchLine } });
+    }
+  }
+
+  private async insertQuickVisualCandidate(
+    candidate: ImageCandidate,
+    query: string,
+    group?: SidebarQueryGroup,
+  ): Promise<void> {
+    const targetFile =
+      (group?.notePath ? (this.app.vault.getAbstractFileByPath(group.notePath) as TFile | null) : null) ??
+      this.getTargetMarkdownFile();
+    if (!targetFile) {
+      new Notice("Open a Markdown note first to insert the image.");
+      return;
+    }
+
+    const useUrlOnly = this.settings.visualEmbedMode === "url";
+    let vaultImagePath: string | undefined;
+    let imageUrl: string | undefined;
+
+    if (useUrlOnly) {
+      imageUrl = candidate.url || candidate.thumbnailUrl;
+    } else {
+      const noteSlug = slugifyFilename(targetFile.basename);
+      const targetFolder = `${this.settings.visualAttachmentsFolder}/${noteSlug}`;
+      await this.ensureFolder(targetFolder);
+      const downloaded = await this.downloadImage(candidate.url, candidate.thumbnailUrl);
+      const ext = inferExtensionFromUrlOrMime(candidate.url, candidate.mime);
+      const slug = slugifyFilename(query);
+      vaultImagePath = await this.uniquePath(`${targetFolder}/${slug}.${ext}`);
+      await this.app.vault.adapter.writeBinary(vaultImagePath, downloaded);
+    }
+
+    const anchorHeading = group?.anchorHeading;
+    const anchorText = group?.anchorSnippet ?? this.sidebarFocusedSelection?.text;
+    await this.app.vault.process(targetFile, (current) => {
+      const res = insertVisualsIntoMarkdown(current, [
+        {
+          concept: group?.concept ?? query,
+          anchorHeading,
+          anchorSnippet: anchorText,
+          imageUrl,
+          vaultImagePath,
+          widthPx: this.settings.visualImageWidthPx,
+          caption: candidate.title || query,
+          captionPrefix: this.settings.visualCaptionPrefix,
+          includeCaptions: this.settings.visualIncludeCaptions,
+          sourcePageUrl: candidate.sourcePageUrl,
+          includeSourceLinks: this.settings.visualIncludeSourceLinks,
+        },
+      ]);
+      return res.content;
+    });
+
+    new Notice(`Inserted image into "${targetFile.basename}".`);
+  }
+
+  private async insertAiModeTextIntoNote(aiText: string, queryHint?: string): Promise<void> {
+    const targetFile = this.getTargetMarkdownFile();
+    if (!targetFile) {
+      new Notice("Open a Markdown note first to add the AI response.");
+      return;
+    }
+
+    const anchorText = this.sidebarFocusedSelection?.text ?? this.pendingSelection?.text;
+    const cleanedBody = cleanExtractedAiModeText(aiText, anchorText || queryHint);
+    const preview = (anchorText || queryHint || "Google AI Mode")
+      .replace(/^[#>*\s`-]+/, "")
+      .replace(/[*_`]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const shortLabel = preview.length > 48 ? `${preview.slice(0, 48)}…` : preview;
+
+    await this.app.vault.process(targetFile, (current) =>
+      insertCollapsedCalloutBelowSelection({
+        noteText: current,
+        selection: anchorText ?? "",
+        title: `Google AI Mode: ${shortLabel}`,
+        bodyMarkdown: cleanedBody || aiText,
+        calloutType: "INFO",
+      }),
+    );
+
+    new Notice(`Added collapsed AI Mode note to "${targetFile.basename}".`);
+  }
+
+  private async illustrateActiveNote(showPreviewModal: boolean): Promise<void> {
+    if (this.isRunningVisualScan) {
+      new Notice("PlatoReader visual analysis is already running...");
+      return;
+    }
+
+    const file = this.getTargetMarkdownFile();
+    if (!file) {
+      new Notice("Open a Markdown note first.");
+      return;
+    }
+    if (!hasAnyConfiguredKey(this.settings)) {
+      new Notice("PlatoReader: Configure an API key in Settings first.");
+      this.openPluginSettings();
+      return;
+    }
+
+    this.isRunningVisualScan = true;
+    const loadingNotice = new Notice(`Analyzing "${file.basename}" for visual concepts...`, 0);
+
+    try {
+      const content = await this.app.vault.read(file);
+      const suggestions = await analyzeNoteForVisuals({
+        noteTitle: file.basename,
+        markdownContent: content,
+        maxImages: this.settings.visualMaxImagesPerNote,
+        settings: this.settings,
+        aiService: this.aiService,
+      });
+
+      loadingNotice.setMessage(`Searching images for ${suggestions.length} concept(s)...`);
+
+      const searchConfig = this.buildVisualSearchConfig();
+      const rawBatches = await Promise.all(
+        suggestions.map((suggestion) =>
+          findCandidatesForSuggestion(suggestion, searchConfig, this.visualHttp),
+        ),
+      );
+
+      const plannedItems: PlannedVisualItem[] = [];
+      const usedUrls = new Set<string>();
+      for (let i = 0; i < suggestions.length; i++) {
+        const suggestion = suggestions[i];
+        const candidates = rankCandidatesLocally(suggestion, rawBatches[i], usedUrls);
+        if (candidates[0]) {
+          usedUrls.add(candidates[0].url.split("?")[0]);
+        }
+        plannedItems.push({
+          suggestion,
+          candidates,
+          selectedIndex: 0,
+          enabled: candidates.length > 0,
+          caption: suggestion.caption,
+          widthPx: this.settings.visualImageWidthPx,
+          relevanceNote: suggestion.academicRelevance || undefined,
+        });
+      }
+
+      loadingNotice.hide();
+
+      if (showPreviewModal) {
+        new VisualPreviewModal({
+          app: this.app,
+          items: plannedItems,
+          defaultWidthPx: this.settings.visualImageWidthPx,
+          embedMode: this.settings.visualEmbedMode,
+          embedAsGallery: this.settings.visualEmbedAsGallery,
+          searchConfig,
+          http: this.visualHttp,
+          onConfirm: async (selected, embedAsGallery) => {
+            if (this.settings.visualEmbedAsGallery !== embedAsGallery) {
+              this.settings.visualEmbedAsGallery = embedAsGallery;
+              await this.saveSettings();
+            }
+            await this.downloadAndInsertVisuals(file, selected, embedAsGallery);
+          },
+        }).open();
+      } else {
+        const chosen = plannedItems.filter((it) => it.enabled && it.candidates[it.selectedIndex]);
+        if (chosen.length === 0) {
+          new Notice("No suitable images found for this note.");
+          return;
+        }
+        await this.downloadAndInsertVisuals(file, chosen, this.settings.visualEmbedAsGallery);
+      }
+    } catch (err) {
+      loadingNotice.hide();
+      const msg = err instanceof Error ? err.message : String(err);
+      new Notice(`PlatoReader Visuals: ${msg}`, 8000);
+    } finally {
+      this.isRunningVisualScan = false;
+    }
+  }
+
+  private async downloadAndInsertVisuals(
+    file: TFile,
+    chosen: PlannedVisualItem[],
+    embedAsGallery = this.settings.visualEmbedAsGallery,
+  ): Promise<void> {
+    const useUrlOnly = this.settings.visualEmbedMode === "url";
+    const noteSlug = slugifyFilename(file.basename);
+    const targetFolder = `${this.settings.visualAttachmentsFolder}/${noteSlug}`;
+    if (!useUrlOnly) {
+      await this.ensureFolder(targetFolder);
+    }
+
+    const operations: VisualInsertOperation[] = [];
+    for (let i = 0; i < chosen.length; i++) {
+      const item = chosen[i];
+      const cand = item.candidates[item.selectedIndex];
+      if (!cand) continue;
+
+      const useGalleryForItem = embedAsGallery && item.candidates.length > 1;
+      if (useUrlOnly) {
+        const directUrl = cand.url || cand.thumbnailUrl;
+        if (!directUrl) continue;
+        const slides: GallerySlide[] | undefined = useGalleryForItem
+          ? item.candidates
+              .filter((c) => Boolean(c.url || c.thumbnailUrl))
+              .map((c) => ({
+                url: c.url || c.thumbnailUrl,
+                thumbnailUrl: c.thumbnailUrl,
+                sourcePageUrl: c.sourcePageUrl,
+                source: c.source,
+                title: c.title,
+              }))
+          : undefined;
+
+        operations.push({
+          concept: item.suggestion.concept,
+          anchorHeading: item.suggestion.anchorHeading,
+          anchorSnippet: item.suggestion.anchorSnippet,
+          imageUrl: directUrl,
+          gallerySlides: slides,
+          activeIndex: item.selectedIndex,
+          widthPx: item.widthPx,
+          caption: item.caption,
+          captionPrefix: this.settings.visualCaptionPrefix,
+          includeCaptions: this.settings.visualIncludeCaptions,
+          sourcePageUrl: cand.sourcePageUrl,
+          includeSourceLinks: this.settings.visualIncludeSourceLinks,
+        });
+      } else if (useGalleryForItem) {
+        const conceptSlug = slugifyFilename(item.suggestion.concept);
+        const slides: GallerySlide[] = [];
+        let mappedActiveIdx = 0;
+        for (let ci = 0; ci < item.candidates.length; ci++) {
+          const c = item.candidates[ci];
+          try {
+            const downloaded = await this.downloadImage(c.url, c.thumbnailUrl);
+            const ext = inferExtensionFromUrlOrMime(c.url, c.mime);
+            const vaultPath = await this.uniquePath(
+              `${targetFolder}/${String(i + 1).padStart(2, "0")}-${conceptSlug}-${ci + 1}.${ext}`,
+            );
+            await this.app.vault.adapter.writeBinary(vaultPath, downloaded);
+            if (ci === item.selectedIndex) mappedActiveIdx = slides.length;
+            slides.push({
+              url: vaultPath,
+              sourcePageUrl: c.sourcePageUrl,
+              source: c.source,
+              title: c.title,
+            });
+          } catch {
+            // Skip unreachable alternate
+          }
+        }
+        if (slides.length === 0) {
+          throw new Error(`Could not download images for "${item.suggestion.concept}".`);
+        }
+        operations.push({
+          concept: item.suggestion.concept,
+          anchorHeading: item.suggestion.anchorHeading,
+          anchorSnippet: item.suggestion.anchorSnippet,
+          vaultImagePath: slides[mappedActiveIdx]?.url ?? slides[0].url,
+          gallerySlides: slides.length > 1 ? slides : undefined,
+          activeIndex: mappedActiveIdx,
+          widthPx: item.widthPx,
+          caption: item.caption,
+          captionPrefix: this.settings.visualCaptionPrefix,
+          includeCaptions: this.settings.visualIncludeCaptions,
+          sourcePageUrl: slides[mappedActiveIdx]?.sourcePageUrl ?? cand.sourcePageUrl,
+          includeSourceLinks: this.settings.visualIncludeSourceLinks,
+        });
+      } else {
+        const downloaded = await this.downloadImage(cand.url, cand.thumbnailUrl);
+        const ext = inferExtensionFromUrlOrMime(cand.url, cand.mime);
+        const conceptSlug = slugifyFilename(item.suggestion.concept);
+        const vaultPath = await this.uniquePath(
+          `${targetFolder}/${String(i + 1).padStart(2, "0")}-${conceptSlug}.${ext}`,
+        );
+        await this.app.vault.adapter.writeBinary(vaultPath, downloaded);
+        operations.push({
+          concept: item.suggestion.concept,
+          anchorHeading: item.suggestion.anchorHeading,
+          anchorSnippet: item.suggestion.anchorSnippet,
+          vaultImagePath: vaultPath,
+          widthPx: item.widthPx,
+          caption: item.caption,
+          captionPrefix: this.settings.visualCaptionPrefix,
+          includeCaptions: this.settings.visualIncludeCaptions,
+          sourcePageUrl: cand.sourcePageUrl,
+          includeSourceLinks: this.settings.visualIncludeSourceLinks,
+        });
+      }
+    }
+
+    let insertedCount = 0;
+    await this.app.vault.process(file, (current) => {
+      const res = insertVisualsIntoMarkdown(current, operations);
+      insertedCount = res.insertedCount;
+      return res.content;
+    });
+
+    const modeNote = useUrlOnly ? " (via URL, 0 KB stored)" : "";
+    new Notice(`Inserted ${insertedCount} visual(s) into "${file.basename}"${modeNote}.`);
+  }
+
+  private async downloadImage(primaryUrl: string, fallbackUrl: string): Promise<ArrayBuffer> {
+    const headers = { "Api-User-Agent": "PlatoReader/2.0 (Obsidian Plugin)" };
+    const res = await this.visualHttp({ url: primaryUrl, method: "GET", headers });
+    if (res.status >= 200 && res.status < 300 && res.arrayBuffer.byteLength > 0) {
+      return res.arrayBuffer;
+    }
+    if (fallbackUrl && fallbackUrl !== primaryUrl) {
+      const fb = await this.visualHttp({ url: fallbackUrl, method: "GET", headers });
+      if (fb.status >= 200 && fb.status < 300 && fb.arrayBuffer.byteLength > 0) {
+        return fb.arrayBuffer;
+      }
+    }
+    throw new Error(`Could not download image (HTTP ${res.status})`);
+  }
+
+  private async ensureFolder(folderPath: string): Promise<void> {
+    const parts = folderPath.split("/").filter(Boolean);
+    let current = "";
+    for (const part of parts) {
+      current = current ? `${current}/${part}` : part;
+      if (!(await this.app.vault.adapter.exists(current))) {
+        await this.app.vault.adapter.mkdir(current);
+      }
+    }
+  }
+
+  private async uniquePath(desiredPath: string): Promise<string> {
+    if (!(await this.app.vault.adapter.exists(desiredPath))) {
+      return desiredPath;
+    }
+    const dot = desiredPath.lastIndexOf(".");
+    const base = dot > 0 ? desiredPath.slice(0, dot) : desiredPath;
+    const ext = dot > 0 ? desiredPath.slice(dot) : "";
+    let counter = 2;
+    while (await this.app.vault.adapter.exists(`${base}-${counter}${ext}`)) {
+      counter++;
+    }
+    return `${base}-${counter}${ext}`;
   }
 }

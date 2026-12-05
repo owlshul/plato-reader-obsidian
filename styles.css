@@ -3,6 +3,13 @@
 .plato-floating-pill {
   position: fixed;
   z-index: var(--layer-popover, 100);
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  overflow: hidden;
   opacity: 0;
   pointer-events: none;
   transform: translateY(3px);
@@ -19,23 +26,32 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 28px;
-  padding: 0 14px;
-  border-radius: 999px;
-  border: 1px solid var(--background-modifier-border);
-  background: var(--background-primary);
+  height: 29px;
+  padding: 0 11px;
+  border: none;
+  border-right: 1px solid var(--background-modifier-border);
+  border-radius: 0;
+  background: transparent;
   color: var(--text-normal);
   font-family: var(--font-interface);
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
-  transition: background 0.12s ease, border-color 0.12s ease;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.plato-floating-pill-btn:last-child {
+  border-right: none;
+}
+
+.plato-floating-pill-btn.is-primary-action {
+  font-weight: 600;
 }
 
 .plato-floating-pill-btn:hover {
   background: var(--background-secondary);
-  border-color: var(--interactive-accent);
+  color: var(--interactive-accent);
 }
 
 /* Floating Explanation Popover */
@@ -1086,5 +1102,516 @@
 .plato-err-actions {
   margin-top: 8px;
 }
+
+/* Unified Sidebar Modes (Explain | Images | AI Mode) */
+.plato-mode-seg {
+  display: inline-flex;
+  align-items: center;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 7px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.plato-mode-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 3px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  line-height: 1.3;
+}
+
+.plato-mode-tab:hover {
+  color: var(--text-normal);
+}
+
+.plato-mode-tab.is-active {
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.plato-icon-btn {
+  padding: 4px 7px;
+}
+
+.plato-explain-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.plato-sub-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary-alt, transparent);
+}
+
+.plato-sub-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plato-explore-pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.plato-explore-top {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary-alt, transparent);
+}
+
+.plato-explore-search-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.plato-explore-input {
+  flex: 1;
+  min-width: 120px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-size: 12.5px;
+}
+
+.plato-submode-seg {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  background: var(--background-secondary);
+  padding: 1px;
+  gap: 1px;
+}
+
+.plato-submode-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.plato-submode-btn.is-active {
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-weight: 600;
+}
+
+.plato-browser-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.plato-nav-mini-btn {
+  height: 26px;
+  min-width: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.plato-nav-mini-btn:hover {
+  color: var(--text-normal);
+  border-color: var(--interactive-accent);
+}
+
+.plato-explore-tags-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.plato-explore-tags-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex: 1;
+}
+
+.plato-chip-btn {
+  font-size: 11px;
+  padding: 2px 8px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.plato-chip-btn:hover {
+  color: var(--text-normal);
+  border-color: var(--interactive-accent);
+}
+
+.plato-chip-btn.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border-color: var(--interactive-accent);
+}
+
+.plato-chip-btn.is-edit {
+  border-style: dashed;
+}
+
+.plato-ai-capture-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.plato-note-visuals-drawer {
+  border-top: 1px solid var(--background-modifier-border);
+  padding-top: 6px;
+}
+
+.plato-nv-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.plato-nv-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 2px 0;
+  cursor: pointer;
+}
+
+.plato-nv-toggle-btn:hover {
+  color: var(--text-normal);
+}
+
+.plato-nv-status {
+  font-size: 10.5px;
+  color: var(--text-faint);
+}
+
+.plato-nv-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.plato-nv-body {
+  margin-top: 6px;
+}
+
+.plato-nv-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.plato-nv-chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  background: var(--background-primary);
+  overflow: hidden;
+}
+
+.plato-nv-chip.is-active {
+  border-color: var(--interactive-accent);
+}
+
+.plato-nv-chip-main {
+  border: none;
+  background: transparent;
+  color: var(--text-normal);
+  font-size: 11px;
+  padding: 3px 7px;
+  cursor: pointer;
+}
+
+.plato-nv-chip-jump {
+  border: none;
+  border-left: 1px solid var(--background-modifier-border);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  padding: 3px 6px;
+  cursor: pointer;
+}
+
+.plato-nv-chip-jump:hover {
+  color: var(--interactive-accent);
+}
+
+.plato-explore-stage {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+}
+
+.plato-explore-web,
+.plato-explore-grid {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.plato-explore-grid {
+  overflow-y: auto;
+}
+
+.plato-ai-staged-box {
+  margin: 12px 2px;
+  padding: 14px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  background: var(--background-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plato-ai-staged-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.plato-ai-staged-quote {
+  padding: 8px 10px;
+  border-left: 3px solid var(--interactive-accent);
+  border-radius: 4px;
+  background: var(--background-primary);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-normal);
+}
+
+.plato-ai-staged-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.vni-sidebar-webview {
+  width: 100%;
+  height: 100%;
+  min-height: 360px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.vni-sb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(135px, 1fr));
+  gap: 8px;
+}
+
+.vni-sb-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--background-secondary);
+}
+
+.vni-sb-card-img-wrap {
+  width: 100%;
+  height: 98px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--background-primary);
+}
+
+.vni-sb-card-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.vni-sb-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.vni-sb-card-src {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.vni-sb-insert-btn {
+  font-size: 11px;
+  padding: 2px 8px;
+  height: 22px;
+  border-radius: 5px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  cursor: pointer;
+}
+
+.vni-sb-insert-btn:hover {
+  border-color: var(--interactive-accent);
+  color: var(--interactive-accent);
+}
+
+/* Visual Gallery Slideshow, Review Modal & Zoom Lightbox */
+.vni-modal { max-width: 760px; }
+.vni-subtitle { color: var(--text-muted); margin-top: -6px; margin-bottom: 14px; font-size: var(--font-ui-small); }
+.vni-card-list { display: flex; flex-direction: column; gap: 14px; max-height: 62vh; overflow-y: auto; padding-right: 4px; }
+.vni-card { border: 1px solid var(--background-modifier-border); border-radius: 10px; padding: 12px; background-color: var(--background-secondary); }
+.vni-card-disabled { opacity: 0.55; }
+.vni-card-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.vni-card-toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.vni-card-title { font-weight: 600; font-size: 1em; }
+.vni-top-badges { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.vni-cat-badge { font-size: 10px; padding: 2px 6px; border-radius: 4px; background-color: var(--background-primary); color: var(--text-muted); border: 1px solid var(--background-modifier-border); text-transform: uppercase; letter-spacing: 0.03em; }
+.vni-anchor-hint { color: var(--text-muted); font-size: var(--font-ui-smaller); margin: 4px 0 6px 24px; }
+.vni-card-body { display: flex; flex-wrap: wrap; gap: 14px; }
+.vni-preview-box { width: 210px; flex-shrink: 0; display: flex; flex-direction: column; gap: 6px; }
+.vni-thumb { width: 100%; height: 135px; object-fit: contain; border-radius: 6px; border: 1px solid var(--background-modifier-border); background-color: #ebe3d3; }
+.vni-no-image { height: 120px; display: flex; align-items: center; justify-content: center; text-align: center; padding: 8px; font-size: var(--font-ui-smaller); color: var(--text-muted); border: 1px dashed var(--background-modifier-border); border-radius: 6px; }
+.vni-meta-row { display: flex; align-items: center; justify-content: space-between; font-size: 11px; }
+.vni-badge { padding: 2px 6px; border-radius: 4px; background-color: var(--interactive-accent); color: var(--text-on-accent); font-weight: 600; }
+.vni-dims { color: var(--text-muted); }
+.vni-source-link { font-size: 11px; font-weight: 500; text-decoration: none; }
+.vni-source-link:hover { text-decoration: underline; }
+.vni-cand-title { font-size: 11px; color: var(--text-muted); line-height: 1.3; max-height: 2.6em; overflow: hidden; text-overflow: ellipsis; }
+.vni-nav-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.vni-counter { font-size: var(--font-ui-smaller); color: var(--text-muted); }
+.vni-controls-box { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 6px; }
+.vni-field-label { font-size: var(--font-ui-smaller); color: var(--text-muted); font-weight: 500; }
+.vni-caption-input { width: 100%; resize: vertical; font-size: var(--font-ui-small); }
+.vni-tools-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.vni-width-select { max-width: 150px; }
+.vni-query-input { flex: 1; min-width: 130px; }
+.vni-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--background-modifier-border); }
+.vni-gallery-toggle { display: flex; align-items: center; gap: 7px; font-size: var(--font-ui-small); color: var(--text-muted); cursor: pointer; }
+.vni-footer-btns { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+
+.vni-gallery-card {
+  background-color: var(--blockquote-background-color, var(--background-secondary));
+  border: 1px solid var(--background-modifier-border);
+  border-left: 3px solid var(--blockquote-border-color, var(--interactive-accent));
+  border-radius: 10px;
+  padding: 14px 16px 12px 16px;
+  margin: 0.9em auto;
+  text-align: center;
+  outline: none;
+}
+
+.vni-gallery-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: 480px;
+  height: 270px;
+  margin: 0 auto;
+  padding: 6px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background-color: var(--background-primary);
+  touch-action: pan-y;
+  user-select: none;
+  overflow: hidden;
+}
+
+.vni-gallery-img-wrap { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; }
+.vni-gallery-img { display: block; margin: 0 auto; border-radius: 6px; max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; cursor: zoom-in; }
+.vni-gallery-broken { padding: 24px 14px; font-size: var(--font-ui-small); color: var(--text-muted); border: 1px dashed var(--background-modifier-border); border-radius: 8px; }
+.vni-gallery-arrow { position: absolute; top: 50%; transform: translateY(-50%); width: 32px; height: 32px; border-radius: 999px; border: 1px solid var(--background-modifier-border-hover, var(--background-modifier-border)); background-color: var(--background-primary); color: var(--text-normal); opacity: 0.88; font-size: 18px; font-weight: 600; line-height: 1; display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16); }
+.vni-gallery-arrow:hover { opacity: 1; }
+.vni-gallery-arrow-prev { left: 6px; }
+.vni-gallery-arrow-next { right: 6px; }
+.vni-gallery-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.vni-gallery-nav { display: flex; align-items: center; gap: 6px; }
+.vni-gallery-btn { min-width: 28px; height: 26px; padding: 0 8px; font-size: 14px; font-weight: 600; line-height: 1; background-color: var(--background-primary); color: var(--text-normal); border: 1px solid var(--background-modifier-border-hover, var(--background-modifier-border)); border-radius: 6px; cursor: pointer; }
+.vni-gallery-counter { font-size: 11px; color: var(--text-muted); min-width: 34px; text-align: center; }
+.vni-gallery-dots { display: flex; align-items: center; gap: 5px; }
+.vni-gallery-dot { width: 7px; height: 7px; min-width: 7px; min-height: 7px; padding: 0; border-radius: 999px; border: none; background-color: var(--background-modifier-border-hover, var(--background-modifier-border)); cursor: pointer; }
+.vni-gallery-dot.is-active { background-color: var(--blockquote-border-color, var(--interactive-accent)); transform: scale(1.2); }
+.vni-gallery-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+.vni-gallery-action-btn { font-size: 11px; font-weight: 500; padding: 2px 9px; height: 26px; background-color: var(--background-primary); color: var(--text-normal); border: 1px solid var(--background-modifier-border-hover, var(--background-modifier-border)); border-radius: 6px; cursor: pointer; }
+.vni-gallery-btn:hover, .vni-gallery-action-btn:hover { border-color: var(--interactive-accent); }
+.vni-gallery-caption { margin-top: 8px; text-align: center; font-size: 0.88em; line-height: 1.45; color: var(--text-normal); }
+
+.modal.vni-zoom-modal { width: min(92vw, 960px); max-width: 92vw; }
+.vni-zoom-wrap { display: flex; flex-direction: column; gap: 10px; }
+.vni-zoom-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.vni-zoom-title { font-weight: 600; font-size: 13px; }
+.vni-zoom-top-btns { display: flex; align-items: center; gap: 10px; }
+.vni-zoom-stage { display: flex; align-items: center; justify-content: center; max-height: 76vh; overflow: auto; border-radius: 8px; background: var(--background-secondary); padding: 8px; }
+.vni-zoom-img { max-width: 100%; max-height: 74vh; object-fit: contain; border-radius: 6px; }
+.vni-zoom-nav { display: flex; justify-content: center; gap: 10px; }
+
+.plato-advanced-box {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--background-secondary-alt, transparent);
+}
+.plato-advanced-box > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+  padding: 4px 0;
+}
+
 
 

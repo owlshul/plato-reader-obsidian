@@ -1,7 +1,27 @@
-import { Component, ItemView, MarkdownRenderer, Platform, WorkspaceLeaf } from "obsidian";
-import { AIProvider, SidebarEntry, SidebarSession } from "./types";
+import { Component, ItemView, MarkdownRenderer, Notice, Platform, WorkspaceLeaf } from "obsidian";
+import { AIProvider, PlatoReaderSettings, SidebarEntry, SidebarSession } from "./types";
+import { findCandidatesForSuggestion, rankCandidatesLocally } from "./visualImageSearch";
+import {
+  WEBVIEW_NODE_TO_MD_SOURCE,
+  buildGoogleAiModeUrl,
+  buildGoogleImagesUrl,
+  cleanExtractedAiModeText,
+  cleanSelectionQuery,
+  hasQueryFragment,
+  toggleQueryFragment,
+} from "./visualQueryHelpers";
+import { QuickTagEditorModal, parseAiModeTagLines } from "./visualReviewModal";
+import type {
+  AiModePromptTag,
+  HttpRequestFn,
+  ImageCandidate,
+  VisualConceptSuggestion,
+  VisualSearchConfig,
+} from "./visualTypes";
 
 export const PLATO_SIDEBAR_VIEW_TYPE = "plato-reader-sidebar";
+
+export type PlatoSidebarMode = "explain" | "images" | "ai-mode";
 
 export interface SidebarFocusedSelection {
   text: string;
@@ -12,6 +32,25 @@ export interface SidebarModelChoice {
   provider: AIProvider;
   model: string;
   label: string;
+}
+
+export interface SidebarQueryGroup {
+  concept: string;
+  query: string;
+  anchorHeading?: string;
+  anchorSnippet?: string;
+  notePath?: string;
+}
+
+interface ElectronWebviewElement extends HTMLElement {
+  src: string;
+  canGoBack?: () => boolean;
+  canGoForward?: () => boolean;
+  goBack?: () => void;
+  goForward?: () => void;
+  reload?: () => void;
+  loadURL?: (url: string) => Promise<void> | void;
+  executeJavaScript?: <T = unknown>(code: string, userGesture?: boolean) => Promise<T>;
 }
 
 export interface SidebarCallbacks {
@@ -33,6 +72,21 @@ export interface SidebarCallbacks {
   getModelChoices: () => SidebarModelChoice[];
   onSelectModel: (provider: AIProvider, model: string, rerollEntryId?: string) => void;
   onOpenSettings: () => void;
+  // Unified Visuals & Google AI Mode callbacks
+  getSettings: () => PlatoReaderSettings;
+  getSearchConfig: () => VisualSearchConfig;
+  http: HttpRequestFn;
+  onInsertVisualCandidate: (
+    candidate: ImageCandidate,
+    query: string,
+    group?: SidebarQueryGroup,
+  ) => Promise<void>;
+  onInsertAiTextToNote: (aiText: string, queryHint?: string) => Promise<void>;
+  onExtractNoteVisualGroups: () => Promise<SidebarQueryGroup[]>;
+  onOpenFullNoteIllustrator: () => Promise<void>;
+  onJumpToAnchor: (group: SidebarQueryGroup) => Promise<void>;
+  onSaveQuickTags: (tags: string[]) => Promise<void>;
+  onSaveAiModeTags: (tags: AiModePromptTag[]) => Promise<void>;
 }
 
 function formatTimeAgo(ts: number): string {
@@ -46,9 +100,18 @@ function formatTimeAgo(ts: number): string {
 export class PlatoSidebarView extends ItemView {
   private readonly callbacks: SidebarCallbacks;
   private renderComponent: Component;
+  private mode: PlatoSidebarMode = "explain";
+  private imagesViewMode: "web" | "grid" = "web";
   private showingHistory = false;
 
+  // Header
   private noteBadgeEl!: HTMLSpanElement;
+  private modeExplainBtn!: HTMLButtonElement;
+  private modeImagesBtn!: HTMLButtonElement;
+  private modeAiBtn!: HTMLButtonElement;
+
+  // Pane 1: Explain & Tutor
+  private explainPaneEl!: HTMLDivElement;
   private historyBtnEl!: HTMLButtonElement;
   private threadContainerEl!: HTMLDivElement;
   private historyContainerEl!: HTMLDivElement;
@@ -60,6 +123,34 @@ export class PlatoSidebarView extends ItemView {
   private modelSelectEl!: HTMLSelectElement;
   private useContextCheckboxEl!: HTMLInputElement;
   private useNoteContext = true;
+
+  // Pane 2: Unified Images / Google AI Mode
+  private explorePaneEl!: HTMLDivElement;
+  private searchInputEl!: HTMLInputElement;
+  private searchGoBtnEl!: HTMLButtonElement;
+  private imagesSubToggleEl!: HTMLDivElement;
+  private imagesWebBtnEl!: HTMLButtonElement;
+  private imagesGridBtnEl!: HTMLButtonElement;
+  private browserNavGroupEl!: HTMLDivElement;
+  private openExternalBtnEl!: HTMLButtonElement;
+  private tagsRowEl!: HTMLDivElement;
+  private aiCaptureActionsEl!: HTMLDivElement;
+  private noteVisualsDrawerEl!: HTMLDivElement;
+  private noteVisualsBodyEl!: HTMLDivElement;
+  private noteVisualsStatusEl!: HTMLSpanElement;
+  private noteVisualsExpanded = false;
+  private googleWebPaneEl!: HTMLDivElement;
+  private gridPaneEl!: HTMLDivElement;
+  private webviewEl: ElectronWebviewElement | null = null;
+  private webviewFailed = false;
+
+  // Query state for Images / AI Mode
+  private currentQuery = "";
+  private stagedFullQuery: string | null = null;
+  private isStagedAiMode = false;
+  private activeGroup: SidebarQueryGroup | null = null;
+  private noteGroups: SidebarQueryGroup[] = [];
+  private searchNonce = 0;
 
   constructor(leaf: WorkspaceLeaf, callbacks: SidebarCallbacks) {
     super(leaf);
@@ -88,40 +179,37 @@ export class PlatoSidebarView extends ItemView {
       container.addClass("is-mobile");
     }
 
-    // Top Header
+    // ─── Unified Minimal Top Header ───
     const header = container.createDiv({ cls: "plato-sidebar-header" });
     const titleWrap = header.createDiv({ cls: "plato-sidebar-title-wrap" });
     titleWrap.createSpan({ cls: "plato-sidebar-title", text: "PlatoReader" });
     this.noteBadgeEl = titleWrap.createSpan({ cls: "plato-sidebar-note-badge" });
 
-    const headerBtns = header.createDiv({ cls: "plato-sidebar-header-actions" });
+    const headerRight = header.createDiv({ cls: "plato-sidebar-header-actions" });
 
-    this.historyBtnEl = headerBtns.createEl("button", {
-      cls: "plato-action-btn",
-      text: "History",
-      attr: { type: "button", title: "View saved explanation & chat history" },
+    const modeSeg = headerRight.createDiv({ cls: "plato-mode-seg", attr: { role: "tablist" } });
+    this.modeExplainBtn = modeSeg.createEl("button", {
+      cls: "plato-mode-tab is-active",
+      text: "Explain",
+      attr: { type: "button", title: "AI tutor & note chat" },
     });
-    this.historyBtnEl.addEventListener("click", () => {
-      this.showingHistory = !this.showingHistory;
-      this.syncModeVisibility();
-      if (this.showingHistory) {
-        this.renderHistory();
-      }
+    this.modeImagesBtn = modeSeg.createEl("button", {
+      cls: "plato-mode-tab",
+      text: "Images",
+      attr: { type: "button", title: "Google Images, Wikimedia quick-pick & auto-illustrate" },
     });
-
-    const newBtn = headerBtns.createEl("button", {
-      cls: "plato-action-btn",
-      text: "+ New",
-      attr: { type: "button", title: "Start a new session" },
-    });
-    newBtn.addEventListener("click", () => {
-      this.showingHistory = false;
-      this.syncModeVisibility();
-      this.callbacks.onNewSession();
+    this.modeAiBtn = modeSeg.createEl("button", {
+      cls: "plato-mode-tab",
+      text: "AI Mode",
+      attr: { type: "button", title: "Google AI Mode with prompt lenses & 1-click + Note" },
     });
 
-    const settingsBtn = headerBtns.createEl("button", {
-      cls: "plato-action-btn",
+    this.modeExplainBtn.addEventListener("click", () => this.switchPrimaryMode("explain"));
+    this.modeImagesBtn.addEventListener("click", () => this.switchPrimaryMode("images"));
+    this.modeAiBtn.addEventListener("click", () => this.switchPrimaryMode("ai-mode"));
+
+    const settingsBtn = headerRight.createEl("button", {
+      cls: "plato-action-btn plato-icon-btn",
       text: "⚙",
       attr: { type: "button", title: "PlatoReader settings", "aria-label": "Settings" },
     });
@@ -129,18 +217,43 @@ export class PlatoSidebarView extends ItemView {
       this.callbacks.onOpenSettings();
     });
 
-    // Main Thread & History Containers
-    this.threadContainerEl = container.createDiv({ cls: "plato-sidebar-thread" });
-    this.historyContainerEl = container.createDiv({ cls: "plato-sidebar-history" });
+    // ─── Pane 1: Explain & Tutor ───
+    this.explainPaneEl = container.createDiv({ cls: "plato-explain-pane" });
+
+    const explainSubBar = this.explainPaneEl.createDiv({ cls: "plato-sub-toolbar" });
+    const subLeft = explainSubBar.createDiv({ cls: "plato-sub-toolbar-left" });
+    this.historyBtnEl = subLeft.createEl("button", {
+      cls: "plato-action-btn",
+      text: "History",
+      attr: { type: "button", title: "View saved explanation & chat history" },
+    });
+    this.historyBtnEl.addEventListener("click", () => {
+      this.showingHistory = !this.showingHistory;
+      this.syncExplainVisibility();
+      if (this.showingHistory) {
+        this.renderHistory();
+      }
+    });
+
+    const newBtn = subLeft.createEl("button", {
+      cls: "plato-action-btn",
+      text: "+ New",
+      attr: { type: "button", title: "Start a new session" },
+    });
+    newBtn.addEventListener("click", () => {
+      this.showingHistory = false;
+      this.syncExplainVisibility();
+      this.callbacks.onNewSession();
+    });
+
+    this.threadContainerEl = this.explainPaneEl.createDiv({ cls: "plato-sidebar-thread" });
+    this.historyContainerEl = this.explainPaneEl.createDiv({ cls: "plato-sidebar-history" });
     this.historyContainerEl.style.display = "none";
 
-    // Bottom Chat Composer
-    const composer = container.createDiv({ cls: "plato-sidebar-composer" });
+    const composer = this.explainPaneEl.createDiv({ cls: "plato-sidebar-composer" });
 
-    // Live Focused Selection Chip (updates automatically as user highlights text in the .md file)
     this.focusChipEl = composer.createDiv({ cls: "plato-sidebar-focus-chip" });
     this.focusChipEl.style.display = "none";
-
     const focusHeader = this.focusChipEl.createDiv({ cls: "plato-sidebar-focus-header" });
     this.focusChipLabelEl = focusHeader.createSpan({ cls: "plato-sidebar-focus-label" });
     const clearFocusBtn = focusHeader.createEl("button", {
@@ -152,7 +265,6 @@ export class PlatoSidebarView extends ItemView {
       this.callbacks.onClearFocusedSelection();
       this.refreshFocusedSelection();
     });
-
     this.focusChipTextEl = this.focusChipEl.createDiv({ cls: "plato-sidebar-focus-text" });
 
     this.composerInputEl = composer.createEl("textarea", {
@@ -174,7 +286,7 @@ export class PlatoSidebarView extends ItemView {
     const composerOptions = composer.createDiv({ cls: "plato-sidebar-composer-options" });
     const ctxLabel = composerOptions.createEl("label", {
       cls: "plato-sidebar-context-toggle",
-      attr: { title: "Uncheck to ask a standalone question without sending your note (saves tokens)" },
+      attr: { title: "Uncheck to ask a general question without sending your note" },
     });
     this.useContextCheckboxEl = ctxLabel.createEl("input", { type: "checkbox" });
     this.useContextCheckboxEl.checked = this.useNoteContext;
@@ -207,9 +319,260 @@ export class PlatoSidebarView extends ItemView {
       this.submitComposer();
     });
 
+    // ─── Pane 2: Logical Images & AI Mode Workspace ───
+    this.explorePaneEl = container.createDiv({ cls: "plato-explore-pane" });
+    this.explorePaneEl.style.display = "none";
+
+    const exploreTop = this.explorePaneEl.createDiv({ cls: "plato-explore-top" });
+
+    // Step 1: Search bar + contextual view switcher / nav
+    const searchRow = exploreTop.createDiv({ cls: "plato-explore-search-row" });
+    this.searchInputEl = searchRow.createEl("input", {
+      type: "text",
+      placeholder: "Search images or highlight text...",
+      cls: "plato-explore-input",
+    });
+    this.searchGoBtnEl = searchRow.createEl("button", {
+      text: "Go",
+      cls: "plato-action-btn is-primary",
+      attr: { type: "button" },
+    });
+
+    this.imagesSubToggleEl = searchRow.createDiv({ cls: "plato-submode-seg" });
+    this.imagesWebBtnEl = this.imagesSubToggleEl.createEl("button", {
+      text: "Google",
+      cls: "plato-submode-btn is-active",
+      attr: { type: "button", title: "Interactive Google Images browser" },
+    });
+    this.imagesGridBtnEl = this.imagesSubToggleEl.createEl("button", {
+      text: "Quick Grid",
+      cls: "plato-submode-btn",
+      attr: { type: "button", title: "1-click insert from Wikimedia, Openverse & DuckDuckGo" },
+    });
+
+    this.browserNavGroupEl = searchRow.createDiv({ cls: "plato-browser-nav" });
+    const backBtn = this.browserNavGroupEl.createEl("button", {
+      text: "←",
+      cls: "plato-nav-mini-btn",
+      attr: { type: "button", title: "Back" },
+    });
+    const fwdBtn = this.browserNavGroupEl.createEl("button", {
+      text: "→",
+      cls: "plato-nav-mini-btn",
+      attr: { type: "button", title: "Forward" },
+    });
+    const reloadBtn = this.browserNavGroupEl.createEl("button", {
+      text: "↻",
+      cls: "plato-nav-mini-btn",
+      attr: { type: "button", title: "Reload page" },
+    });
+    this.openExternalBtnEl = this.browserNavGroupEl.createEl("button", {
+      text: "↗",
+      cls: "plato-nav-mini-btn",
+      attr: { type: "button", title: "Open in default browser" },
+    });
+
+    backBtn.addEventListener("click", () => {
+      if (this.webviewEl?.canGoBack?.()) this.webviewEl.goBack?.();
+    });
+    fwdBtn.addEventListener("click", () => {
+      if (this.webviewEl?.canGoForward?.()) this.webviewEl.goForward?.();
+    });
+    reloadBtn.addEventListener("click", () => {
+      this.webviewEl?.reload?.();
+    });
+    this.openExternalBtnEl.addEventListener("click", () => {
+      const q = this.resolveEffectiveQuery();
+      const url =
+        this.mode === "ai-mode" ? buildGoogleAiModeUrl(q) : buildGoogleImagesUrl(q);
+      window.open(url, "_blank");
+    });
+
+    const triggerSearchFromBar = () => {
+      const effective = this.resolveEffectiveQuery();
+      if (!effective && this.mode !== "ai-mode") return;
+      this.activeGroup = null;
+      this.runExploreSearch(effective);
+    };
+
+    this.searchGoBtnEl.addEventListener("click", triggerSearchFromBar);
+    this.searchInputEl.addEventListener("input", () => {
+      this.stagedFullQuery = null;
+    });
+    this.searchInputEl.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        triggerSearchFromBar();
+      }
+    });
+
+    this.imagesWebBtnEl.addEventListener("click", () => {
+      this.imagesViewMode = "web";
+      this.syncExploreChrome();
+      if (this.currentQuery.trim()) {
+        this.loadGoogleWebview(this.currentQuery);
+      }
+    });
+    this.imagesGridBtnEl.addEventListener("click", () => {
+      this.imagesViewMode = "grid";
+      this.syncExploreChrome();
+      const q = this.resolveEffectiveQuery();
+      if (q) {
+        void this.loadQuickGrid(q, this.activeGroup ?? undefined);
+      }
+    });
+
+    // Step 2: Contextual Filter / Prompt Lens Chips + AI Mode fallback actions
+    const tagsBar = exploreTop.createDiv({ cls: "plato-explore-tags-bar" });
+    this.tagsRowEl = tagsBar.createDiv({ cls: "plato-explore-tags-row" });
+
+    this.aiCaptureActionsEl = tagsBar.createDiv({ cls: "plato-ai-capture-actions" });
+    this.aiCaptureActionsEl.style.display = "none";
+    const copyAiBtn = this.aiCaptureActionsEl.createEl("button", {
+      text: "Copy",
+      cls: "plato-action-btn",
+      attr: { type: "button", title: "Copy highlighted or latest AI Mode answer" },
+    });
+    const addAiNoteBtn = this.aiCaptureActionsEl.createEl("button", {
+      text: "+ Note",
+      cls: "plato-action-btn",
+      attr: { type: "button", title: "Insert collapsed below your selected text in the note" },
+    });
+
+    copyAiBtn.addEventListener("click", async () => {
+      const text = await this.extractAiModeTextFromWebview();
+      if (!text) {
+        new Notice("Highlight or wait for an AI Mode answer first.");
+        return;
+      }
+      await navigator.clipboard?.writeText(text);
+      copyAiBtn.setText("✓");
+      window.setTimeout(() => copyAiBtn.setText("Copy"), 1300);
+    });
+
+    addAiNoteBtn.addEventListener("click", async () => {
+      addAiNoteBtn.disabled = true;
+      try {
+        let text = await this.extractAiModeTextFromWebview();
+        if (!text && navigator.clipboard?.readText) {
+          try {
+            text = (await navigator.clipboard.readText()).trim();
+          } catch {
+            // Clipboard permission unavailable
+          }
+        }
+        if (!text) {
+          new Notice("Use + Note below the AI reply or highlight/copy the answer first.");
+          return;
+        }
+        await this.callbacks.onInsertAiTextToNote(text, this.currentQuery);
+        addAiNoteBtn.setText("✓ Added");
+        window.setTimeout(() => addAiNoteBtn.setText("+ Note"), 1500);
+      } finally {
+        addAiNoteBtn.disabled = false;
+      }
+    });
+
+    // Step 3: Calm collapsible Auto-Illustrate Note drawer (Images mode only)
+    this.noteVisualsDrawerEl = exploreTop.createDiv({ cls: "plato-note-visuals-drawer" });
+    const drawerHeader = this.noteVisualsDrawerEl.createDiv({ cls: "plato-nv-header" });
+    const drawerToggleBtn = drawerHeader.createEl("button", {
+      cls: "plato-nv-toggle-btn",
+      attr: { type: "button" },
+    });
+    const drawerChevron = drawerToggleBtn.createSpan({ text: "▸", cls: "plato-nv-chev" });
+    drawerToggleBtn.createSpan({ text: "Auto-illustrate note", cls: "plato-nv-title" });
+    this.noteVisualsStatusEl = drawerToggleBtn.createSpan({ cls: "plato-nv-status" });
+
+    const drawerBtns = drawerHeader.createDiv({ cls: "plato-nv-actions" });
+    const scanTopicsBtn = drawerBtns.createEl("button", {
+      text: "Find Topics",
+      cls: "plato-action-btn",
+      attr: { type: "button", title: "Extract key visual moments from the active note" },
+    });
+    const fullScanBtn = drawerBtns.createEl("button", {
+      text: "Review & Insert",
+      cls: "plato-action-btn",
+      attr: { type: "button", title: "Scan full note & open visual review picker" },
+    });
+
+    this.noteVisualsBodyEl = this.noteVisualsDrawerEl.createDiv({ cls: "plato-nv-body" });
+    this.noteVisualsBodyEl.style.display = "none";
+
+    const setDrawerExpanded = (open: boolean) => {
+      this.noteVisualsExpanded = open;
+      drawerChevron.setText(open ? "▾" : "▸");
+      this.noteVisualsBodyEl.style.display = open ? "block" : "none";
+    };
+
+    drawerToggleBtn.addEventListener("click", () => {
+      setDrawerExpanded(!this.noteVisualsExpanded);
+    });
+
+    scanTopicsBtn.addEventListener("click", async () => {
+      setDrawerExpanded(true);
+      await this.scanNoteVisualTopics();
+    });
+
+    fullScanBtn.addEventListener("click", async () => {
+      fullScanBtn.disabled = true;
+      try {
+        await this.callbacks.onOpenFullNoteIllustrator();
+      } finally {
+        fullScanBtn.disabled = false;
+      }
+    });
+
+    // Main Explore Stage
+    const stage = this.explorePaneEl.createDiv({ cls: "plato-explore-stage" });
+    this.googleWebPaneEl = stage.createDiv({ cls: "plato-explore-web" });
+    this.gridPaneEl = stage.createDiv({ cls: "plato-explore-grid" });
+
+    this.renderEmptyExploreState();
     this.refreshActiveNoteBadge();
     this.refreshFocusedSelection();
+    this.syncPrimaryModeVisibility();
+    this.syncExploreChrome();
     await this.renderThread();
+  }
+
+  async onClose(): Promise<void> {
+    this.renderComponent.unload();
+    this.webviewEl = null;
+  }
+
+  // ─── Public API for Plugin Controller ───
+
+  openForSelection(rawText: string, targetMode: PlatoSidebarMode): void {
+    this.switchPrimaryMode(targetMode);
+    if (targetMode === "explain") return;
+
+    const fullClean = rawText.replace(/\s+/g, " ").trim();
+    if (!fullClean) {
+      this.stagedFullQuery = null;
+      this.isStagedAiMode = targetMode === "ai-mode";
+      this.syncExploreChrome();
+      this.renderTagsRow();
+      return;
+    }
+
+    if (targetMode === "ai-mode") {
+      this.stageAiModeQuery(fullClean);
+      return;
+    }
+
+    const distilled = cleanSelectionQuery(rawText, "");
+    this.stagedFullQuery = null;
+    this.isStagedAiMode = false;
+    this.runExploreSearch(distilled || fullClean);
+  }
+
+  setMode(targetMode: PlatoSidebarMode): void {
+    this.switchPrimaryMode(targetMode);
+  }
+
+  refreshVisualTags(): void {
+    this.renderTagsRow();
   }
 
   refreshModelSelector(): void {
@@ -228,10 +591,6 @@ export class PlatoSidebarView extends ItemView {
       });
       if (idx === 0) opt.selected = true;
     });
-  }
-
-  async onClose(): Promise<void> {
-    this.renderComponent.unload();
   }
 
   refreshActiveNoteBadge(): void {
@@ -276,18 +635,624 @@ export class PlatoSidebarView extends ItemView {
   }
 
   showThreadView(): void {
+    this.switchPrimaryMode("explain");
     if (this.showingHistory) {
       this.showingHistory = false;
-      this.syncModeVisibility();
+      this.syncExplainVisibility();
     }
   }
 
-  private syncModeVisibility(): void {
+  // ─── Internal Mode & Layout Sync ───
+
+  private switchPrimaryMode(nextMode: PlatoSidebarMode): void {
+    const prev = this.mode;
+    this.mode = nextMode;
+    this.syncPrimaryModeVisibility();
+    this.syncExploreChrome();
+    this.renderTagsRow();
+
+    if (nextMode === "explain") return;
+
+    const q = this.resolveEffectiveQuery();
+    if (nextMode === "ai-mode") {
+      if (prev !== "ai-mode" && q && !this.isStagedAiMode) {
+        this.loadGoogleWebview(q);
+      } else {
+        void this.injectAiModeNoteButtons();
+      }
+      return;
+    }
+
+    if (nextMode === "images") {
+      if (this.imagesViewMode === "grid") {
+        if (q) void this.loadQuickGrid(q, this.activeGroup ?? undefined);
+      } else if (q) {
+        this.loadGoogleWebview(q);
+      }
+    }
+  }
+
+  private syncPrimaryModeVisibility(): void {
+    if (!this.explainPaneEl || !this.explorePaneEl) return;
+    const isExplain = this.mode === "explain";
+    this.explainPaneEl.style.display = isExplain ? "flex" : "none";
+    this.explorePaneEl.style.display = isExplain ? "none" : "flex";
+
+    this.modeExplainBtn?.toggleClass("is-active", this.mode === "explain");
+    this.modeImagesBtn?.toggleClass("is-active", this.mode === "images");
+    this.modeAiBtn?.toggleClass("is-active", this.mode === "ai-mode");
+  }
+
+  private syncExploreChrome(): void {
+    if (!this.explorePaneEl) return;
+    const isAiMode = this.mode === "ai-mode";
+    const showingWeb = isAiMode || this.imagesViewMode === "web";
+
+    this.searchInputEl.placeholder = isAiMode
+      ? "Selection staged — tap Search or a prompt lens..."
+      : "Search images or highlight text...";
+    this.searchGoBtnEl.setText(isAiMode ? "Search" : "Go");
+
+    this.imagesSubToggleEl.style.display = isAiMode ? "none" : "inline-flex";
+    this.imagesWebBtnEl.toggleClass("is-active", this.imagesViewMode === "web");
+    this.imagesGridBtnEl.toggleClass("is-active", this.imagesViewMode === "grid");
+
+    this.browserNavGroupEl.style.display = showingWeb ? "inline-flex" : "none";
+    this.aiCaptureActionsEl.style.display = isAiMode ? "inline-flex" : "none";
+    this.noteVisualsDrawerEl.style.display = isAiMode ? "none" : "block";
+
+    this.googleWebPaneEl.style.display = showingWeb ? "flex" : "none";
+    this.gridPaneEl.style.display = !isAiMode && this.imagesViewMode === "grid" ? "flex" : "none";
+  }
+
+  private syncExplainVisibility(): void {
     if (!this.threadContainerEl || !this.historyContainerEl || !this.historyBtnEl) return;
     this.threadContainerEl.style.display = this.showingHistory ? "none" : "flex";
     this.historyContainerEl.style.display = this.showingHistory ? "flex" : "none";
     this.historyBtnEl.toggleClass("is-primary", this.showingHistory);
   }
+
+  // ─── Explore Search / Staged Queries / Tags ───
+
+  private resolveEffectiveQuery(): string {
+    if (this.stagedFullQuery !== null) {
+      return this.stagedFullQuery.trim();
+    }
+    return this.searchInputEl ? this.searchInputEl.value.trim() : this.currentQuery;
+  }
+
+  private setQueryDisplay(fullQuery: string): void {
+    this.currentQuery = fullQuery;
+    const firstLine = fullQuery.split(/\r?\n/)[0]?.replace(/\s+/g, " ").trim() ?? fullQuery;
+    const isMulti = fullQuery.includes("\n") || fullQuery.length > 90;
+    if (isMulti && this.mode === "ai-mode") {
+      this.stagedFullQuery = fullQuery;
+      this.searchInputEl.value =
+        firstLine.length > 52 ? `${firstLine.slice(0, 52)}… (full selection)` : `${firstLine} …`;
+      this.searchInputEl.title = fullQuery;
+    } else {
+      this.stagedFullQuery = null;
+      this.searchInputEl.value = fullQuery;
+      this.searchInputEl.title = "";
+    }
+  }
+
+  private stageAiModeQuery(fullQuery: string): void {
+    this.isStagedAiMode = true;
+    this.activeGroup = null;
+    this.setQueryDisplay(fullQuery);
+    this.renderTagsRow();
+
+    this.googleWebPaneEl.empty();
+    this.webviewEl = null;
+    const box = this.googleWebPaneEl.createDiv({ cls: "plato-ai-staged-box" });
+    box.createDiv({ cls: "plato-ai-staged-label", text: "Selected text ready for Google AI Mode" });
+    const previewText = fullQuery.length > 260 ? `${fullQuery.slice(0, 260)}…` : fullQuery;
+    box.createDiv({ cls: "plato-ai-staged-quote", text: previewText });
+    box.createDiv({
+      cls: "plato-ai-staged-hint",
+      text: "Tap any prompt lens above (e.g. ELI5, Examples) or Search to ask Google AI Mode.",
+    });
+    const askNowBtn = box.createEl("button", {
+      text: "Search in Google AI Mode",
+      cls: "mod-cta",
+      attr: { type: "button" },
+    });
+    askNowBtn.addEventListener("click", () => {
+      this.runExploreSearch(this.resolveEffectiveQuery() || fullQuery);
+    });
+  }
+
+  private runExploreSearch(query: string, group?: SidebarQueryGroup): void {
+    const clean = query.trim();
+    if (!clean) return;
+    this.isStagedAiMode = false;
+    this.activeGroup = group ?? this.activeGroup;
+    this.setQueryDisplay(clean);
+    this.renderTagsRow();
+
+    if (this.mode === "ai-mode" || this.imagesViewMode === "web") {
+      this.loadGoogleWebview(clean);
+    } else {
+      void this.loadQuickGrid(clean, group);
+    }
+  }
+
+  private renderTagsRow(): void {
+    if (!this.tagsRowEl) return;
+    this.tagsRowEl.empty();
+    const settings = this.callbacks.getSettings();
+    const current = this.resolveEffectiveQuery();
+
+    if (this.mode === "ai-mode") {
+      const promptTags = settings.visualAiModePromptTags ?? [];
+      for (const item of promptTags) {
+        const active = hasQueryFragment(current, item.prompt);
+        const btn = this.tagsRowEl.createEl("button", {
+          text: item.label,
+          cls: `plato-chip-btn${active ? " is-active" : ""}`,
+          attr: { type: "button", title: item.prompt },
+        });
+        btn.addEventListener("click", () => {
+          const base = this.resolveEffectiveQuery();
+          const { next } = toggleQueryFragment(base, item.prompt);
+          this.setQueryDisplay(next);
+          if (next) this.runExploreSearch(next);
+          else this.renderTagsRow();
+        });
+      }
+
+      const editBtn = this.tagsRowEl.createEl("button", {
+        text: "Edit",
+        cls: "plato-chip-btn is-edit",
+        attr: { type: "button", title: "Edit AI Mode prompt lenses" },
+      });
+      editBtn.addEventListener("click", () => {
+        new QuickTagEditorModal({
+          app: this.app,
+          title: "Edit AI Mode Prompt Lenses",
+          placeholder: "ELI5: explain simply like I am 5\nExamples: give concrete examples",
+          initialTags: promptTags.map((t) => `${t.label}: ${t.prompt}`),
+          onSave: async (lines) => {
+            await this.callbacks.onSaveAiModeTags(parseAiModeTagLines(lines));
+            this.renderTagsRow();
+          },
+        }).open();
+      });
+      return;
+    }
+
+    // Images mode quick filter tags
+    const imageTags = settings.visualQuickSearchTags ?? [];
+    for (const tag of imageTags) {
+      const active = hasQueryFragment(current, tag);
+      const btn = this.tagsRowEl.createEl("button", {
+        text: tag,
+        cls: `plato-chip-btn${active ? " is-active" : ""}`,
+        attr: { type: "button", title: active ? `Remove "${tag}"` : `Add "${tag}"` },
+      });
+      btn.addEventListener("click", () => {
+        const base = this.resolveEffectiveQuery();
+        const { next } = toggleQueryFragment(base, tag);
+        this.setQueryDisplay(next);
+        if (next) this.runExploreSearch(next, this.activeGroup ?? undefined);
+        else this.renderTagsRow();
+      });
+    }
+
+    const editBtn = this.tagsRowEl.createEl("button", {
+      text: "Edit",
+      cls: "plato-chip-btn is-edit",
+      attr: { type: "button", title: "Edit image filter tags" },
+    });
+    editBtn.addEventListener("click", () => {
+      new QuickTagEditorModal({
+        app: this.app,
+        title: "Edit Quick Image Tags",
+        placeholder: "visual\ndiagram\nflowchart\nportrait\nUPSC",
+        initialTags: imageTags,
+        onSave: async (tags) => {
+          await this.callbacks.onSaveQuickTags(tags);
+          this.renderTagsRow();
+        },
+      }).open();
+    });
+  }
+
+  private async scanNoteVisualTopics(): Promise<void> {
+    this.noteVisualsStatusEl.setText("Analyzing note...");
+    this.noteVisualsBodyEl.empty();
+    try {
+      const groups = await this.callbacks.onExtractNoteVisualGroups();
+      this.noteGroups = groups;
+      if (groups.length === 0) {
+        this.noteVisualsStatusEl.setText("No visual topics found");
+        return;
+      }
+      this.noteVisualsStatusEl.setText(`${groups.length} topics`);
+      this.renderNoteTopicChips();
+      this.activeGroup = groups[0];
+      this.runExploreSearch(groups[0].query, groups[0]);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.noteVisualsStatusEl.setText("Error");
+      new Notice(`Visual topic scan failed: ${msg}`, 6000);
+    }
+  }
+
+  private renderNoteTopicChips(): void {
+    this.noteVisualsBodyEl.empty();
+    if (this.noteGroups.length === 0) return;
+
+    const list = this.noteVisualsBodyEl.createDiv({ cls: "plato-nv-chips" });
+    for (const g of this.noteGroups) {
+      const wrap = list.createDiv({
+        cls: `plato-nv-chip${this.activeGroup?.concept === g.concept ? " is-active" : ""}`,
+      });
+      const topicBtn = wrap.createEl("button", {
+        text: g.concept,
+        cls: "plato-nv-chip-main",
+        attr: { type: "button", title: `Search: "${g.query}"` },
+      });
+      topicBtn.addEventListener("click", () => {
+        this.activeGroup = g;
+        this.renderNoteTopicChips();
+        this.runExploreSearch(g.query, g);
+      });
+
+      const jumpBtn = wrap.createEl("button", {
+        text: "↵",
+        cls: "plato-nv-chip-jump",
+        attr: { type: "button", title: "Jump to this section in the note" },
+      });
+      jumpBtn.addEventListener("click", () => {
+        void this.callbacks.onJumpToAnchor(g);
+      });
+    }
+  }
+
+  // ─── Google Webview + Injected Per-Reply "+ Note" Button ───
+
+  private loadGoogleWebview(query: string): void {
+    const targetUrl =
+      this.mode === "ai-mode" ? buildGoogleAiModeUrl(query) : buildGoogleImagesUrl(query);
+
+    if (!Platform.isDesktopApp) {
+      this.renderMobileGoogleFallback(targetUrl, query);
+      return;
+    }
+
+    if (!this.webviewEl || !this.googleWebPaneEl.contains(this.webviewEl)) {
+      this.googleWebPaneEl.empty();
+      this.webviewFailed = false;
+      const wv = document.createElement("webview") as ElectronWebviewElement;
+      wv.className = "vni-sidebar-webview";
+      wv.setAttribute("allowpopups", "");
+      wv.setAttribute("partition", "persist:vni-google");
+      wv.src = targetUrl;
+
+      wv.addEventListener("did-finish-load", () => {
+        if (this.mode === "ai-mode") {
+          void this.injectAiModeNoteButtons();
+        }
+      });
+
+      wv.addEventListener("did-navigate-in-page", () => {
+        if (this.mode === "ai-mode") {
+          void this.injectAiModeNoteButtons();
+        }
+      });
+
+      wv.addEventListener("console-message", (evt: Event & { message?: string }) => {
+        const msg = evt.message || "";
+        if (!msg.startsWith("__VNI_ADD_NOTE__:") || this.mode !== "ai-mode") return;
+        try {
+          const payload = JSON.parse(msg.slice("__VNI_ADD_NOTE__:".length)) as { text?: string };
+          const cleaned = cleanExtractedAiModeText(payload.text || "", this.currentQuery);
+          if (cleaned) {
+            void this.callbacks.onInsertAiTextToNote(cleaned, this.currentQuery);
+          }
+        } catch {
+          // Ignore malformed bridge payload
+        }
+      });
+
+      wv.addEventListener("did-fail-load", (evt: Event & { errorCode?: number }) => {
+        if (evt.errorCode === -3) return;
+        this.webviewFailed = true;
+        this.renderWebviewFallbackNotice(targetUrl, query);
+      });
+
+      this.googleWebPaneEl.appendChild(wv);
+      this.webviewEl = wv;
+
+      window.setTimeout(() => {
+        if (
+          this.webviewEl === wv &&
+          typeof wv.loadURL !== "function" &&
+          !this.webviewFailed
+        ) {
+          this.renderWebviewFallbackNotice(targetUrl, query);
+        }
+      }, 900);
+      return;
+    }
+
+    this.webviewFailed = false;
+    if (typeof this.webviewEl.loadURL === "function") {
+      try {
+        void this.webviewEl.loadURL(targetUrl);
+        return;
+      } catch {
+        // Fall through
+      }
+    }
+    this.webviewEl.src = targetUrl;
+  }
+
+  private async extractAiModeTextFromWebview(): Promise<string> {
+    if (!this.webviewEl?.executeJavaScript) return "";
+    try {
+      const script = `(() => {
+        ${WEBVIEW_NODE_TO_MD_SOURCE}
+
+        const sel = window.getSelection ? window.getSelection() : null;
+        if (sel && !sel.isCollapsed && sel.toString().trim().length >= 10 && sel.rangeCount > 0) {
+          const frag = sel.getRangeAt(0).cloneContents();
+          const holder = document.createElement("div");
+          holder.appendChild(frag);
+          return nodeToMd(holder).replace(/\\n{3,}/g, "\\n\\n").trim();
+        }
+
+        const root =
+          document.querySelector('[data-container-id="ai-overview"]') ||
+          document.querySelector('[role="main"]') ||
+          document.querySelector('#search') ||
+          document.body;
+        if (!root) return "";
+        return nodeToMd(root).replace(/\\n{3,}/g, "\\n\\n").trim().slice(0, 12000);
+      })()`;
+      const result = await this.webviewEl.executeJavaScript<string>(script, false);
+      if (typeof result !== "string" || !result.trim()) return "";
+      return cleanExtractedAiModeText(result, this.currentQuery);
+    } catch {
+      return "";
+    }
+  }
+
+  private async injectAiModeNoteButtons(): Promise<void> {
+    if (this.mode !== "ai-mode" || !this.webviewEl?.executeJavaScript) return;
+    try {
+      const script = `(() => {
+        ${WEBVIEW_NODE_TO_MD_SOURCE}
+
+        const MAIN_SEL = '[role="main"], #search, body';
+        const GOOD_SEL = 'button[aria-label*="Good response" i], button[aria-label*="Thumbs up" i], [role="button"][aria-label*="Good response" i], [role="button"][aria-label*="Thumbs up" i]';
+        const COPY_SEL = 'button[aria-label*="Copy" i], [role="button"][aria-label*="Copy" i]';
+
+        function findTurnRoot(bar, matchSel) {
+          const mainRoot = document.querySelector(MAIN_SEL) || document.body;
+          let cur = bar;
+          let best = bar.parentElement || bar;
+          while (cur && cur !== mainRoot && cur !== document.body) {
+            const matches = cur.querySelectorAll(matchSel).length;
+            if (matches === 1) {
+              best = cur;
+              cur = cur.parentElement;
+            } else {
+              break;
+            }
+          }
+          return best;
+        }
+
+        function attachButtons() {
+          const mainRoot = document.querySelector(MAIN_SEL) || document.body;
+          if (!mainRoot) return;
+
+          let anchors = Array.from(mainRoot.querySelectorAll(GOOD_SEL));
+          let matchSel = GOOD_SEL;
+          if (anchors.length === 0) {
+            anchors = Array.from(mainRoot.querySelectorAll(COPY_SEL)).filter((el) => {
+              const parent = el.parentElement;
+              return parent && parent.querySelectorAll('button, [role="button"]').length >= 2;
+            });
+            matchSel = COPY_SEL;
+          }
+
+          for (const anchor of anchors) {
+            const bar = anchor.parentElement;
+            if (!bar || bar.querySelector('[data-vni-note-btn="1"]')) continue;
+
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.textContent = "+ Note";
+            btn.setAttribute("data-vni-note-btn", "1");
+            btn.title = "Insert this AI response as a collapsed note below your selection";
+            btn.style.cssText =
+              "margin-left:6px;padding:3px 10px;border-radius:999px;border:1px solid rgba(138,180,248,0.45);background:rgba(138,180,248,0.14);color:inherit;font-size:12px;font-weight:500;line-height:1.4;cursor:pointer;display:inline-flex;align-items:center;vertical-align:middle;";
+
+            btn.addEventListener("click", (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const turnRoot = findTurnRoot(bar, matchSel);
+              const md = nodeToMd(turnRoot).replace(/\\n{3,}/g, "\\n\\n").trim();
+              if (!md) return;
+              console.log("__VNI_ADD_NOTE__:" + JSON.stringify({ text: md.slice(0, 12000) }));
+              btn.textContent = "✓ Added";
+              window.setTimeout(() => {
+                btn.textContent = "+ Note";
+              }, 1600);
+            });
+
+            bar.appendChild(btn);
+          }
+        }
+
+        attachButtons();
+        if (!window.__vniNoteButtonsObserver) {
+          let timer = null;
+          const obs = new MutationObserver(() => {
+            if (timer) window.clearTimeout(timer);
+            timer = window.setTimeout(attachButtons, 280);
+          });
+          obs.observe(document.body, { childList: true, subtree: true });
+          window.__vniNoteButtonsObserver = obs;
+        }
+      })()`;
+      await this.webviewEl.executeJavaScript(script, false);
+    } catch {
+      // Page may still be navigating
+    }
+  }
+
+  private renderMobileGoogleFallback(url: string, query: string): void {
+    this.googleWebPaneEl.empty();
+    const box = this.googleWebPaneEl.createDiv({ cls: "plato-sidebar-empty" });
+    box.createEl("div", {
+      cls: "plato-sidebar-empty-desc",
+      text: "iPadOS/iOS blocks embedding google.com inside an app panel directly.",
+    });
+    const openBtn = box.createEl("button", {
+      text: `Open "${query}" on Google ↗`,
+      cls: "mod-cta",
+      attr: { type: "button" },
+    });
+    openBtn.addEventListener("click", () => window.open(url, "_blank"));
+
+    if (this.mode === "images") {
+      const gridBtn = box.createEl("button", {
+        text: "Use Quick Grid Instead",
+        cls: "plato-action-btn",
+        attr: { type: "button" },
+      });
+      gridBtn.addEventListener("click", () => {
+        this.imagesViewMode = "grid";
+        this.syncExploreChrome();
+        void this.loadQuickGrid(query, this.activeGroup ?? undefined);
+      });
+    }
+  }
+
+  private renderWebviewFallbackNotice(url: string, query: string): void {
+    this.googleWebPaneEl.empty();
+    const box = this.googleWebPaneEl.createDiv({ cls: "plato-sidebar-empty" });
+    box.createEl("div", {
+      cls: "plato-sidebar-empty-desc",
+      text: "Could not load Google webview directly in this window.",
+    });
+    const openBtn = box.createEl("button", {
+      text: `Open "${query}" in Browser ↗`,
+      cls: "mod-cta",
+      attr: { type: "button" },
+    });
+    openBtn.addEventListener("click", () => window.open(url, "_blank"));
+  }
+
+  private async loadQuickGrid(query: string, group?: SidebarQueryGroup): Promise<void> {
+    const nonce = ++this.searchNonce;
+    this.gridPaneEl.empty();
+    this.gridPaneEl.createDiv({ cls: "plato-sidebar-empty-desc", text: `Searching images for "${query}"...` });
+
+    const dummySuggestion: VisualConceptSuggestion = {
+      id: "sidebar-quick",
+      concept: group?.concept ?? query,
+      relatedText: query,
+      anchorHeading: group?.anchorHeading,
+      anchorSnippet: group?.anchorSnippet,
+      visualObjective: query,
+      imageCategory: "CONCEPTUAL DIAGRAMS",
+      primarySearchQuery: query,
+      alternativeSearchQueries: [],
+      searchQueries: [query],
+      preferredSources: ["DuckDuckGo", "Wikimedia", "Wikipedia", "Openverse"],
+      placementInstruction: "",
+      academicRelevance: "",
+      historicalAccuracyRequirements: [],
+      priority: "high",
+      caption: query,
+    };
+
+    try {
+      const raw = await findCandidatesForSuggestion(
+        dummySuggestion,
+        this.callbacks.getSearchConfig(),
+        this.callbacks.http,
+      );
+      if (nonce !== this.searchNonce) return;
+
+      const ranked = rankCandidatesLocally(dummySuggestion, raw);
+      this.gridPaneEl.empty();
+      if (ranked.length === 0) {
+        this.gridPaneEl.createDiv({
+          cls: "plato-sidebar-empty-desc",
+          text: `No images found for "${query}". Try shorter keywords or switch to Google.`,
+        });
+        return;
+      }
+
+      const grid = this.gridPaneEl.createDiv({ cls: "vni-sb-grid" });
+      for (const cand of ranked.slice(0, 12)) {
+        const card = grid.createDiv({ cls: "vni-sb-card" });
+        const imgWrap = card.createDiv({ cls: "vni-sb-card-img-wrap" });
+        const img = imgWrap.createEl("img", {
+          cls: "vni-sb-card-img",
+          attr: { src: cand.thumbnailUrl || cand.url, alt: cand.title || query, loading: "lazy" },
+        });
+        img.addEventListener("error", () => {
+          if (cand.url && img.src !== cand.url) img.src = cand.url;
+        });
+
+        const footer = card.createDiv({ cls: "vni-sb-card-footer" });
+        footer.createEl("span", { text: cand.source, cls: "vni-sb-card-src" });
+
+        const insertBtn = footer.createEl("button", {
+          text: "+ Insert",
+          cls: "vni-sb-insert-btn",
+          attr: { type: "button", title: "Insert below selection or note heading" },
+        });
+        insertBtn.addEventListener("click", async () => {
+          insertBtn.disabled = true;
+          insertBtn.setText("...");
+          try {
+            await this.callbacks.onInsertVisualCandidate(cand, query, group);
+            insertBtn.setText("✓");
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            new Notice(`Insert failed: ${msg}`);
+            insertBtn.disabled = false;
+            insertBtn.setText("+ Insert");
+          }
+        });
+      }
+    } catch (err) {
+      if (nonce !== this.searchNonce) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      this.gridPaneEl.empty();
+      this.gridPaneEl.createDiv({ cls: "plato-sidebar-empty-desc", text: `Search error: ${msg}` });
+    }
+  }
+
+  private renderEmptyExploreState(): void {
+    this.googleWebPaneEl.empty();
+    const box = this.googleWebPaneEl.createDiv({ cls: "plato-sidebar-empty" });
+    box.createDiv({
+      cls: "plato-sidebar-empty-title",
+      text: "Images & Google AI Mode",
+    });
+    box.createDiv({
+      cls: "plato-sidebar-empty-desc",
+      text: "Highlight any text in your note and tap Images or AI Mode — or type above. In Images mode you can also scan your whole note for visual concepts.",
+    });
+
+    this.gridPaneEl.empty();
+    this.gridPaneEl.createDiv({
+      cls: "plato-sidebar-empty-desc",
+      text: "Search above or tap Quick Grid to see 1-click Wikimedia & web images.",
+    });
+  }
+
+  // ─── Explain & Chat Logic (Unchanged Core PlatoReader Flow) ───
 
   private submitComposer(): void {
     const val = this.composerInputEl.value.trim();
@@ -297,7 +1262,7 @@ export class PlatoSidebarView extends ItemView {
     }
     this.composerInputEl.value = "";
     this.showingHistory = false;
-    this.syncModeVisibility();
+    this.syncExplainVisibility();
     this.callbacks.onSubmitChat(val, this.useNoteContext);
   }
 
@@ -317,7 +1282,7 @@ export class PlatoSidebarView extends ItemView {
       empty.createDiv({ cls: "plato-sidebar-empty-title", text: "Ready to explain" });
       empty.createDiv({
         cls: "plato-sidebar-empty-desc",
-        text: "Highlight any phrase in your Markdown note and click Explain — explanations stack here in order. Or ask a question below based on the opened note.",
+        text: "Highlight any phrase in your Markdown note and click Explain, Images, or AI Mode — or ask a question below.",
       });
       return;
     }
@@ -570,7 +1535,7 @@ export class PlatoSidebarView extends ItemView {
 
       info.addEventListener("click", () => {
         this.showingHistory = false;
-        this.syncModeVisibility();
+        this.syncExplainVisibility();
         this.callbacks.onSelectHistorySession(sess.id);
       });
 
