@@ -358,19 +358,21 @@ export function renderVisualGalleryBlock(
 
     captionBox.empty();
     const em = captionBox.createEl("em");
-    if (gallery.caption?.trim()) {
-      em.appendText(gallery.caption.trim());
-    } else if (slide.title?.trim()) {
-      em.appendText(slide.title.trim());
+    const slideCaption = slide.title?.trim() || gallery.caption?.trim() || "";
+    if (slideCaption) {
+      em.appendText(slideCaption);
     }
 
-    if (gallery.includeSourceLinks && slide.sourcePageUrl?.trim()) {
+    const activeSourceUrl =
+      slide.sourcePageUrl?.trim() ||
+      (/^https?:\/\//i.test(slide.url) ? slide.url.trim() : "");
+    if (gallery.includeSourceLinks !== false && activeSourceUrl) {
       if (em.textContent && em.textContent.trim().length > 0) {
         em.appendText(" · ");
       }
       em.createEl("a", {
         text: slide.source ? `Source (${slide.source}) ↗` : "Source ↗",
-        href: slide.sourcePageUrl.trim(),
+        href: activeSourceUrl,
         cls: "external-link",
         attr: { target: "_blank", rel: "noopener noreferrer" },
       });
@@ -446,14 +448,15 @@ export function renderVisualGalleryBlock(
   pinSingleBtn.addEventListener("click", async () => {
     const slide = gallery.slides[currentIdx];
     const isRemote = /^https?:\/\//i.test(slide.url);
+    const chosenCaption = slide.title?.trim() || gallery.caption?.trim();
     const quoteLines = formatSingleImageQuote({
       concept: gallery.concept,
       imageUrl: isRemote ? slide.url : undefined,
       vaultImagePath: isRemote ? undefined : slide.url,
       widthPx: currentWidth,
-      caption: gallery.caption,
-      includeCaptions: Boolean(gallery.caption?.trim()),
-      sourcePageUrl: slide.sourcePageUrl,
+      caption: chosenCaption,
+      includeCaptions: Boolean(chosenCaption),
+      sourcePageUrl: slide.sourcePageUrl || (isRemote ? slide.url : undefined),
       includeSourceLinks: gallery.includeSourceLinks,
     });
     const ok = await replaceCodeBlockLines(app, el, ctx, () => quoteLines);
