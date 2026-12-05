@@ -1642,11 +1642,8 @@ export default class PlatoReaderPlugin extends Plugin {
           imageUrl,
           vaultImagePath,
           widthPx: this.settings.visualImageWidthPx,
-          caption: candidate.title || query,
-          captionPrefix: this.settings.visualCaptionPrefix,
-          includeCaptions: this.settings.visualIncludeCaptions,
-          sourcePageUrl: candidate.sourcePageUrl,
-          includeSourceLinks: this.settings.visualIncludeSourceLinks,
+          includeCaptions: false,
+          includeSourceLinks: false,
         },
       ]);
       return res.content;

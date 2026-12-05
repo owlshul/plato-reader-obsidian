@@ -318,4 +318,5 @@ test("visual integration helpers clean AI Mode text, toggle tags, and place call
   ]);
   assert.equal(visualRes.insertedCount, 1);
   assert.ok(visualRes.content.includes("![UT Map|420](https://example.com/ut-map.png)"));
+  assert.equal(visualRes.content.includes("> ![UT Map|420]"), false);
 });

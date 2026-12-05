@@ -94,9 +94,9 @@ export function formatSingleImageQuote(op: {
   if (op.imageUrl?.trim()) {
     const safeUrl = sanitizeMarkdownImageUrl(op.imageUrl);
     const alt = sanitizeMarkdownAlt(op.concept);
-    embed = alt ? `> ![${alt}|${width}](${safeUrl})` : `> ![|${width}](${safeUrl})`;
+    embed = alt ? `![${alt}|${width}](${safeUrl})` : `![|${width}](${safeUrl})`;
   } else if (op.vaultImagePath?.trim()) {
-    embed = `> ![[${op.vaultImagePath.trim()}|${width}]]`;
+    embed = `![[${op.vaultImagePath.trim()}|${width}]]`;
   } else {
     return [];
   }
@@ -105,11 +105,11 @@ export function formatSingleImageQuote(op: {
   const sourceLink = hasSource ? `[Source ↗](${op.sourcePageUrl!.trim()})` : "";
 
   if (!op.includeCaptions || !op.caption?.trim()) {
-    return hasSource ? [embed, `> *${sourceLink}*`] : [embed];
+    return hasSource ? [embed, `*${sourceLink}*`] : [embed];
   }
   const prefix = op.captionPrefix?.trim() ? `${op.captionPrefix.trim()} ` : "";
   const suffix = sourceLink ? ` · ${sourceLink}` : "";
-  return [embed, `> *${prefix}${op.caption.trim()}${suffix}*`];
+  return [embed, `*${prefix}${op.caption.trim()}${suffix}*`];
 }
 
 function formatEmbedBlock(op: VisualInsertOperation): string[] {
