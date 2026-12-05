@@ -173,6 +173,19 @@ export function renderVisualGalleryBlock(
     attr: { tabindex: "0", "aria-label": `${gallery.concept} image gallery` },
   });
 
+  // Prevent CodeMirror Live Preview from collapsing the widget while interacting/dragging
+  card.addEventListener("mousedown", (e) => {
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        "button, input, a, .vni-gallery-edge-handle, .vni-gallery-resize-handle",
+      )
+    ) {
+      e.stopPropagation();
+    }
+  });
+
+  let sizeSlider: HTMLInputElement | null = null;
   const stage = card.createDiv({ cls: "vni-gallery-stage" });
   const applyStageSize = (w: number) => {
     const clamped = Math.round(Math.max(220, Math.min(960, w)));
@@ -180,8 +193,26 @@ export function renderVisualGalleryBlock(
     stage.style.width = `${clamped}px`;
     stage.style.maxWidth = "100%";
     stage.style.height = `${Math.round(clamped * 0.62)}px`;
+    if (sizeSlider) {
+      sizeSlider.value = String(clamped);
+    }
   };
   applyStageSize(currentWidth);
+
+  const persistWidth = async (widthToSave: number) => {
+    if (widthToSave === gallery.widthPx) return;
+    gallery.widthPx = widthToSave;
+    const nextData: VisualGalleryData = {
+      ...gallery,
+      widthPx: widthToSave,
+      activeIndex: currentIdx,
+    };
+    await replaceCodeBlockLines(app, el, ctx, () => [
+      "```visual-gallery",
+      JSON.stringify(nextData, null, 2),
+      "```",
+    ]);
+  };
 
   const imgWrap = stage.createDiv({ cls: "vni-gallery-img-wrap" });
 
@@ -233,14 +264,8 @@ export function renderVisualGalleryBlock(
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", finish);
         stage.removeClass("is-resizing");
-        if (moved && currentWidth !== gallery.widthPx) {
-          gallery.widthPx = currentWidth;
-          const nextData: VisualGalleryData = { ...gallery, widthPx: currentWidth, activeIndex: currentIdx };
-          await replaceCodeBlockLines(app, el, ctx, () => [
-            "```visual-gallery",
-            JSON.stringify(nextData, null, 2),
-            "```",
-          ]);
+        if (moved) {
+          await persistWidth(currentWidth);
         }
       };
 
@@ -285,6 +310,30 @@ export function renderVisualGalleryBlock(
   });
 
   const actionGroup = controls.createDiv({ cls: "vni-gallery-actions" });
+  const sizeWrap = actionGroup.createDiv({ cls: "vni-gallery-size-control" });
+  sizeSlider = sizeWrap.createEl("input", {
+    cls: "vni-gallery-size-slider",
+    attr: {
+      type: "range",
+      min: "240",
+      max: "860",
+      step: "10",
+      value: String(currentWidth),
+      title: "Drag to resize slideshow",
+      "aria-label": "Slideshow width",
+    },
+  });
+  sizeSlider.addEventListener("input", () => {
+    const val = Number(sizeSlider?.value || currentWidth);
+    stage.addClass("is-resizing");
+    applyStageSize(val);
+    sizeBadge.setText(`${val} px`);
+  });
+  sizeSlider.addEventListener("change", async () => {
+    stage.removeClass("is-resizing");
+    await persistWidth(currentWidth);
+  });
+
   const saveDefaultBtn = actionGroup.createEl("button", {
     text: "Set Cover",
     cls: "vni-gallery-action-btn",
