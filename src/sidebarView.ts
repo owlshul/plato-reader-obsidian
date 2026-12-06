@@ -849,7 +849,8 @@ export class PlatoSidebarView extends ItemView {
             new Notice("Open a Markdown note first to find images for it.");
             return;
           }
-          const prompt = buildNoteImagesAiPrompt(active.title, active.content, 9500);
+          const maxNoteChars = Platform.isDesktopApp ? 9500 : 1950;
+          const prompt = buildNoteImagesAiPrompt(active.title, active.content, maxNoteChars);
           new Notice(`Asking Google AI Mode for visuals matching "${active.title}"...`);
           this.submitPromptToGoogleAiMode(prompt);
         } finally {

@@ -107,6 +107,39 @@ export function cleanExtractedAiModeText(raw: string, echoedPrompt?: string): st
   return text.replace(/\n{3,}/g, "\n\n").trim();
 }
 
+function extractMarkdownOutlineLines(markdownTail: string): string[] {
+  const lines = markdownTail.split(/\r?\n/);
+  const outline: string[] = [];
+  let inFence = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || !trimmed) continue;
+
+    const hashMatch = trimmed.match(/^(#{1,6})\s+(.+?)\s*#*$/);
+    if (hashMatch) {
+      const hashes = hashMatch[1];
+      const title = hashMatch[2].replace(/==|\*\*|__/g, "").replace(/\s+/g, " ").trim();
+      if (title) outline.push(`${hashes} ${title}`);
+      continue;
+    }
+
+    const boldHeadingMatch = trimmed.match(
+      /^(?:\d+[.)]\s*)?(?:==)?\*\*([^*\n]{3,85})\*\*(?:==)?\s*:?\s*$/,
+    );
+    if (boldHeadingMatch) {
+      const title = boldHeadingMatch[1].replace(/\s+/g, " ").trim();
+      if (title) outline.push(`- ${title}`);
+    }
+  }
+
+  return outline;
+}
+
 export function buildNoteImagesAiPrompt(
   noteTitle: string,
   markdownContent: string,
@@ -126,10 +159,49 @@ export function buildNoteImagesAiPrompt(
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
-  const clipped =
-    body.length > maxNoteChars
-      ? `${body.slice(0, maxNoteChars).trim()}\n\n[Note truncated]`
-      : body;
+  let clipped = body;
+  if (body.length > maxNoteChars) {
+    const markerHeader = "\n\n[Remaining Note Outline:]\n";
+    const maxOutlineChars = Math.max(120, Math.floor(maxNoteChars * 0.35));
+
+    const buildCappedOutline = (tail: string, limitChars: number): string => {
+      const items = extractMarkdownOutlineLines(tail);
+      if (items.length === 0) return "";
+      const kept: string[] = [];
+      let len = markerHeader.length;
+      for (const item of items) {
+        const add = kept.length === 0 ? item.length : item.length + 1;
+        if (len + add > limitChars) break;
+        kept.push(item);
+        len += add;
+      }
+      if (kept.length === 0) return "";
+      const more = kept.length < items.length ? "\n..." : "";
+      const block = `${markerHeader}${kept.join("\n")}${more}`;
+      return block.length <= limitChars ? block : block.slice(0, limitChars);
+    };
+
+    // Pass 1: estimate split point to budget exact room for remaining headings
+    const initialGuess = Math.max(150, maxNoteChars - maxOutlineChars);
+    const estOutline = buildCappedOutline(body.slice(initialGuess), maxOutlineChars);
+    const proseBudget = estOutline
+      ? Math.max(150, maxNoteChars - estOutline.length)
+      : Math.max(150, maxNoteChars - 20);
+
+    // Snap prose cut cleanly to a newline boundary when possible
+    let cutIdx = proseBudget;
+    const lastNl = body.lastIndexOf("\n", proseBudget);
+    if (lastNl > Math.floor(proseBudget * 0.5)) {
+      cutIdx = lastNl;
+    }
+
+    // Pass 2: recompute remaining outline strictly from cutIdx onwards within remaining budget
+    const finalOutlineBudget = Math.max(0, maxNoteChars - cutIdx);
+    const finalOutline = buildCappedOutline(body.slice(cutIdx), finalOutlineBudget);
+    clipped = finalOutline
+      ? `${body.slice(0, cutIdx).trimEnd()}${finalOutline}`
+      : `${body.slice(0, proseBudget).trimEnd()}\n\n[Note truncated]`;
+  }
 
   return [
     "Find the best educational images, diagrams, charts, flowcharts, maps, portraits, and UPSC/study visuals that would enhance these notes and make learning deeper and clearer. Show the best matching images in your output organized by each topic in my notes:",

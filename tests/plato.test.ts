@@ -301,6 +301,26 @@ test("visual integration helpers clean AI Mode text, toggle tags, and place call
   assert.equal(wholeNotePrompt.includes("visual-gallery"), false);
   assert.equal(wholeNotePrompt.includes("https://x/y.png"), false);
 
+  const longNote = [
+    "## Part 1: Intro",
+    "Detailed paragraph ".repeat(30),
+    "",
+    "### Part 2: Fifth Schedule",
+    "More text about tribal councils ".repeat(25),
+    "",
+    "### Part 3: Sixth Schedule & ADCs",
+    "Assam Meghalaya Tripura Mizoram details ".repeat(20),
+    "",
+    "**Key Constitutional Articles Summary**",
+    "Art 239AA and 240 summary.",
+  ].join("\n");
+
+  const tightPrompt = buildNoteImagesAiPrompt("Long Note", longNote, 580);
+  assert.ok(tightPrompt.includes("[Remaining Note Outline:]"));
+  assert.ok(tightPrompt.includes("### Part 3: Sixth Schedule & ADCs"));
+  assert.ok(tightPrompt.includes("- Key Constitutional Articles Summary"));
+  assert.ok(tightPrompt.length <= 860, `Prompt stayed compact (${tightPrompt.length} chars)`);
+
   const note = [
     "#### The Union Territory Model",
     "Beyond full states, India created Union Territories for special regions.",
