@@ -211,6 +211,84 @@ export function buildNoteImagesAiPrompt(
   ].join("\n");
 }
 
+export function decodeHtmlEntitiesMinimal(str: string): string {
+  return str
+    .replace(/&amp;/gi, "&")
+    .replace(/&#x26;/gi, "&")
+    .replace(/&#38;/g, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/\\u0026/gi, "&")
+    .replace(/\\\//g, "/");
+}
+
+export function extractOriginalUrlFromGoogleScripts(
+  scriptsText: string,
+  tbnid?: string,
+): string | null {
+  if (!scriptsText) return null;
+  let searchSlice = scriptsText;
+  if (tbnid && tbnid.trim()) {
+    const idx = scriptsText.indexOf(tbnid.trim());
+    if (idx < 0) return null;
+    searchSlice = scriptsText.slice(idx, idx + 1800);
+  }
+
+  // Google AF_initDataCallback image entries look like ["https://example.com/pic.jpg",height,width]
+  const matches = Array.from(
+    searchSlice.matchAll(/\["(https?:\/\/[^"\\]+(?:\\.[^"\\]+)*)",\s*(\d{2,5}),\s*(\d{2,5})\]/g),
+  );
+  let bestUrl: string | null = null;
+  let bestArea = 0;
+
+  for (const m of matches) {
+    const candidate = decodeHtmlEntitiesMinimal(m[1]).trim();
+    const h = Number.parseInt(m[2], 10) || 0;
+    const w = Number.parseInt(m[3], 10) || 0;
+    if (/encrypted-tbn\d*\.gstatic\.com|gstatic\.com\/images|google\.com\//i.test(candidate)) {
+      continue;
+    }
+    const area = w * h;
+    if (area > bestArea) {
+      bestArea = area;
+      bestUrl = candidate;
+    }
+  }
+  return bestUrl;
+}
+
+export function extractHdImageFromHtml(html: string, pageUrl = ""): string | null {
+  if (!html) return null;
+
+  // 1. Instagram / JSON CDN full-resolution display_url
+  const displayUrlMatch = /"display_url"\s*:\s*"(https?:[^"]+)"/i.exec(html);
+  if (displayUrlMatch?.[1]) {
+    return decodeHtmlEntitiesMinimal(displayUrlMatch[1]).trim();
+  }
+
+  // 2. Standard OpenGraph / Twitter card image meta tags
+  const metaPatterns = [
+    /<meta[^>]+(?:property|name)=["'](?:og:image:secure_url|og:image|twitter:image:src|twitter:image)["'][^>]+content=["']([^"']+)["']/i,
+    /<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:image:secure_url|og:image|twitter:image:src|twitter:image)["']/i,
+  ];
+  for (const rx of metaPatterns) {
+    const m = rx.exec(html);
+    if (m?.[1]) {
+      const raw = decodeHtmlEntitiesMinimal(m[1]).trim();
+      if (/^https?:\/\//i.test(raw)) return raw;
+      if (raw.startsWith("//")) return `https:${raw}`;
+      if (raw.startsWith("/") && pageUrl) {
+        try {
+          return new URL(raw, pageUrl).toString();
+        } catch {
+          return raw;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
 export function buildGoogleImagesUrl(query: string): string {
   return `https://www.google.com/search?udm=2&q=${encodeURIComponent(query.trim())}`;
 }

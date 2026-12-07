@@ -8,6 +8,7 @@ import {
   buildNoteImagesAiPrompt,
   cleanExtractedAiModeText,
   cleanSelectionQuery,
+  extractHdImageFromHtml,
   hasQueryFragment,
   toggleQueryFragment,
 } from "./visualQueryHelpers";
@@ -1094,25 +1095,45 @@ export class PlatoSidebarView extends ItemView {
           void this.trySubmitPendingComposerPrompt();
           void this.injectAiModeNoteButtons();
         }
+        void this.injectWebviewImageTools();
       });
 
       wv.addEventListener("did-navigate-in-page", () => {
         if (this.mode === "ai-mode") {
           void this.injectAiModeNoteButtons();
         }
+        void this.injectWebviewImageTools();
       });
 
       wv.addEventListener("console-message", (evt: Event & { message?: string }) => {
         const msg = evt.message || "";
-        if (!msg.startsWith("__VNI_ADD_NOTE__:") || this.mode !== "ai-mode") return;
-        try {
-          const payload = JSON.parse(msg.slice("__VNI_ADD_NOTE__:".length)) as { text?: string };
-          const cleaned = cleanExtractedAiModeText(payload.text || "", this.currentQuery);
-          if (cleaned) {
-            void this.callbacks.onInsertAiTextToNote(cleaned, this.currentQuery);
+        if (msg.startsWith("__VNI_ADD_NOTE__:") && this.mode === "ai-mode") {
+          try {
+            const payload = JSON.parse(msg.slice("__VNI_ADD_NOTE__:".length)) as { text?: string };
+            const cleaned = cleanExtractedAiModeText(payload.text || "", this.currentQuery);
+            if (cleaned) {
+              void this.callbacks.onInsertAiTextToNote(cleaned, this.currentQuery);
+            }
+          } catch {
+            // Ignore malformed bridge payload
           }
-        } catch {
-          // Ignore malformed bridge payload
+          return;
+        }
+
+        if (msg.startsWith("__VNI_COPY_HD__:") || msg.startsWith("__VNI_INSERT_HD__:")) {
+          const isInsert = msg.startsWith("__VNI_INSERT_HD__:");
+          const rawJson = msg.slice(isInsert ? "__VNI_INSERT_HD__:".length : "__VNI_COPY_HD__:".length);
+          try {
+            const payload = JSON.parse(rawJson) as {
+              imageUrl?: string;
+              thumbUrl?: string;
+              sourcePageUrl?: string;
+              title?: string;
+            };
+            void this.handleWebviewImageAction(payload, isInsert);
+          } catch {
+            // Ignore malformed image bridge payload
+          }
         }
       });
 
@@ -1147,6 +1168,284 @@ export class PlatoSidebarView extends ItemView {
       }
     }
     this.webviewEl.src = targetUrl;
+  }
+
+  private async handleWebviewImageAction(
+    payload: { imageUrl?: string; thumbUrl?: string; sourcePageUrl?: string; title?: string },
+    insertToNote: boolean,
+  ): Promise<void> {
+    const bestUrl = await this.resolveBestHdImageUrl(payload);
+    if (!bestUrl) {
+      new Notice("Could not resolve an HD image URL for this item.");
+      return;
+    }
+
+    if (!insertToNote) {
+      await navigator.clipboard?.writeText(bestUrl);
+      new Notice("Copied HD image URL to clipboard!");
+      return;
+    }
+
+    await this.callbacks.onInsertVisualCandidate(
+      {
+        url: bestUrl,
+        thumbnailUrl: payload.thumbUrl || bestUrl,
+        title: payload.title || this.currentQuery || "Visual",
+        source: "DuckDuckGo",
+        sourcePageUrl: payload.sourcePageUrl,
+        width: 0,
+        height: 0,
+      },
+      payload.title || this.currentQuery || "Visual",
+      this.activeGroup ?? undefined,
+    );
+  }
+
+  private async resolveBestHdImageUrl(payload: {
+    imageUrl?: string;
+    thumbUrl?: string;
+    sourcePageUrl?: string;
+  }): Promise<string> {
+    const raw = (payload.imageUrl || "").trim();
+    const thumb = (payload.thumbUrl || "").trim();
+    const isLowResOrGoogleThumb = (u: string) =>
+      !u || u.startsWith("data:") || /encrypted-tbn\d*\.gstatic\.com/i.test(u);
+
+    // Try upgrading from source page (e.g. Instagram display_url or og:image) when Google only gave a thumb or Instagram URL
+    const srcPage = (payload.sourcePageUrl || "").trim();
+    if (srcPage && /^https?:\/\//i.test(srcPage) && (isLowResOrGoogleThumb(raw) || /instagram\.com/i.test(srcPage))) {
+      try {
+        const res = await Promise.race([
+          this.callbacks.http({
+            url: srcPage,
+            method: "GET",
+            headers: {
+              "User-Agent":
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            },
+          }),
+          new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error("timeout")), 3500)),
+        ]);
+        if (res.status >= 200 && res.status < 400 && res.text) {
+          const scraped = extractHdImageFromHtml(res.text, srcPage);
+          if (scraped && !isLowResOrGoogleThumb(scraped)) {
+            return scraped;
+          }
+        }
+      } catch {
+        // Fall through to best Google image candidate
+      }
+    }
+
+    if (raw && !raw.startsWith("data:")) return raw;
+    if (thumb && !thumb.startsWith("data:")) return thumb;
+    return raw || thumb;
+  }
+
+  private async injectWebviewImageTools(): Promise<void> {
+    if (!this.webviewEl?.executeJavaScript) return;
+    try {
+      const script = `(() => {
+        if (window.__vniImageToolsInstalled) return;
+        window.__vniImageToolsInstalled = true;
+
+        const bar = document.createElement("div");
+        bar.setAttribute("data-vni-img-bar", "1");
+        bar.style.cssText =
+          "position:fixed;z-index:2147483647;display:none;align-items:center;gap:4px;padding:3px 6px;border-radius:999px;background:rgba(20,20,24,0.86);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,0.22);box-shadow:0 4px 12px rgba(0,0,0,0.3);pointer-events:auto;";
+
+        const makeBtn = (label, title) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.textContent = label;
+          b.title = title;
+          b.style.cssText =
+            "border:none;border-radius:999px;padding:3px 9px;font-size:11.5px;font-weight:600;cursor:pointer;background:rgba(255,255,255,0.14);color:#ffffff;line-height:1.3;";
+          b.addEventListener("mouseenter", () => { b.style.background = "rgba(138,180,248,0.35)"; });
+          b.addEventListener("mouseleave", () => { b.style.background = "rgba(255,255,255,0.14)"; });
+          return b;
+        };
+
+        const copyBtn = makeBtn("HD URL", "Copy original HD image URL (auto-resolves from source if needed)");
+        const insertBtn = makeBtn("+ Insert", "Insert crisp HD image directly into active note");
+        bar.appendChild(copyBtn);
+        bar.appendChild(insertBtn);
+        document.body.appendChild(bar);
+
+        let activeImg = null;
+        let hideTimer = null;
+
+        function isBadGoogleUrl(u) {
+          return !u || u.startsWith("data:") || /encrypted-tbn\\d*\\.gstatic\\.com|gstatic\\.com\\/images|google\\.com\\//i.test(u);
+        }
+
+        function resolveBestFromSrcset(img) {
+          const raw = img.getAttribute("srcset") || "";
+          if (!raw) return "";
+          const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+          let bestUrl = "";
+          let bestW = -1;
+          for (const p of parts) {
+            const [url, desc] = p.split(/\\s+/);
+            if (!url || isBadGoogleUrl(url)) continue;
+            const w = desc && desc.endsWith("w") ? parseInt(desc, 10) : 0;
+            if (w >= bestW) { bestW = w; bestUrl = url; }
+          }
+          return bestUrl;
+        }
+
+        function resolveFromScriptsByTbnid(tbnid) {
+          if (!tbnid) return "";
+          const scripts = document.querySelectorAll("script");
+          for (const sc of scripts) {
+            const txt = sc.textContent || "";
+            const idx = txt.indexOf(tbnid);
+            if (idx < 0) continue;
+            const slice = txt.slice(idx, idx + 1800);
+            const matches = Array.from(slice.matchAll(/\\["(https?:\\/\\/[^"\\\\]+(?:\\\\.[^"\\\\]+)*)",\\s*(\\d{2,5}),\\s*(\\d{2,5})\\]/g));
+            let bestUrl = "";
+            let bestArea = 0;
+            for (const m of matches) {
+              const cand = m[1].replace(/\\\\u0026/gi, "&").replace(/\\\\\\//g, "/");
+              if (isBadGoogleUrl(cand)) continue;
+              const area = (parseInt(m[2], 10) || 0) * (parseInt(m[3], 10) || 0);
+              if (area > bestArea) { bestArea = area; bestUrl = cand; }
+            }
+            if (bestUrl) return bestUrl;
+          }
+          return "";
+        }
+
+        function resolveImgHdInfo(img) {
+          const thumbUrl = img.currentSrc || img.src || "";
+          let imageUrl = "";
+          let sourcePageUrl = "";
+
+          // 1. Check srcset or non-thumbnail src directly
+          const fromSrcset = resolveBestFromSrcset(img);
+          if (fromSrcset) imageUrl = fromSrcset;
+          else if (!isBadGoogleUrl(thumbUrl)) imageUrl = thumbUrl;
+
+          // 2. Check container / dialog / Google Images viewer links
+          const viewerScope =
+            img.closest('[role="dialog"], [jsname="CGzTbd"], #Sva75c, #islsp, c-wiz, li, article, figure') ||
+            img.parentElement;
+
+          if (viewerScope) {
+            const links = Array.from(viewerScope.querySelectorAll("a[href]"));
+            for (const a of links) {
+              const href = a.href || "";
+              if (!href) continue;
+              try {
+                const parsed = new URL(href);
+                const imgurlParam = parsed.searchParams.get("imgurl");
+                if (imgurlParam && !imageUrl) imageUrl = imgurlParam;
+                const imgrefParam = parsed.searchParams.get("imgrefurl");
+                if (imgrefParam && !sourcePageUrl) sourcePageUrl = imgrefParam;
+                if (parsed.pathname === "/url" && !sourcePageUrl) {
+                  const unwrapped = parsed.searchParams.get("url") || parsed.searchParams.get("q");
+                  if (unwrapped && /^https?:\\/\\//i.test(unwrapped) && !/google\\.|gstatic\\./i.test(unwrapped)) {
+                    sourcePageUrl = unwrapped;
+                  }
+                }
+              } catch {}
+              if (/^https?:\\/\\//i.test(href) && !/google\\.|gstatic\\./i.test(href) && !sourcePageUrl) {
+                sourcePageUrl = href;
+              }
+            }
+
+            if (!imageUrl) {
+              const sibImgs = Array.from(viewerScope.querySelectorAll("img"));
+              for (const s of sibImgs) {
+                const su = s.currentSrc || s.src || "";
+                if (!isBadGoogleUrl(su)) { imageUrl = su; break; }
+              }
+            }
+          }
+
+          // 3. Extract original URL via Google tbnid inside page scripts
+          if (!imageUrl) {
+            const hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));
+            const docEl = img.closest("[data-docid], [data-tbnid]");
+            const tbnid =
+              hashParams.get("imgrc") ||
+              (docEl && (docEl.getAttribute("data-docid") || docEl.getAttribute("data-tbnid"))) ||
+              "";
+            if (tbnid) {
+              const fromScript = resolveFromScriptsByTbnid(tbnid);
+              if (fromScript) imageUrl = fromScript;
+            }
+          }
+
+          return {
+            imageUrl: imageUrl || thumbUrl,
+            thumbUrl,
+            sourcePageUrl,
+            title: (img.getAttribute("alt") || "").trim(),
+          };
+        }
+
+        function positionBar(img) {
+          const rect = img.getBoundingClientRect();
+          if (rect.width < 110 || rect.height < 90 || rect.bottom < 0 || rect.top > window.innerHeight) {
+            bar.style.display = "none";
+            return;
+          }
+          bar.style.display = "inline-flex";
+          const left = Math.max(8, Math.min(rect.right - bar.offsetWidth - 8, window.innerWidth - bar.offsetWidth - 8));
+          const top = Math.max(8, rect.top + 8);
+          bar.style.left = left + "px";
+          bar.style.top = top + "px";
+        }
+
+        function trigger(channel, btn, origLabel, doneLabel) {
+          if (!activeImg) return;
+          const info = resolveImgHdInfo(activeImg);
+          console.log(channel + JSON.stringify(info));
+          btn.textContent = doneLabel;
+          window.setTimeout(() => { btn.textContent = origLabel; }, 1400);
+        }
+
+        copyBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          trigger("__VNI_COPY_HD__:", copyBtn, "HD URL", "✓ Copied");
+        });
+
+        insertBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          trigger("__VNI_INSERT_HD__:", insertBtn, "+ Insert", "✓ Added");
+        });
+
+        bar.addEventListener("mouseenter", () => {
+          if (hideTimer) { window.clearTimeout(hideTimer); hideTimer = null; }
+        });
+        bar.addEventListener("mouseleave", () => {
+          hideTimer = window.setTimeout(() => { bar.style.display = "none"; }, 180);
+        });
+
+        document.addEventListener("mousemove", (e) => {
+          if (e.target && bar.contains(e.target)) return;
+          const els = document.elementsFromPoint ? document.elementsFromPoint(e.clientX, e.clientY) : [];
+          const hitImg = els.find((el) => {
+            if (el.tagName !== "IMG") return false;
+            const r = el.getBoundingClientRect();
+            return r.width >= 110 && r.height >= 90;
+          });
+          if (hitImg) {
+            if (hideTimer) { window.clearTimeout(hideTimer); hideTimer = null; }
+            activeImg = hitImg;
+            positionBar(hitImg);
+          } else if (!hideTimer && bar.style.display !== "none") {
+            hideTimer = window.setTimeout(() => { bar.style.display = "none"; }, 180);
+          }
+        }, { passive: true });
+      })()`;
+      await this.webviewEl.executeJavaScript(script, false);
+    } catch {
+      // Page may still be loading
+    }
   }
 
   private async extractAiModeTextFromWebview(): Promise<string> {

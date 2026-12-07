@@ -12,6 +12,8 @@ import {
   buildNoteImagesAiPrompt,
   cleanExtractedAiModeText,
   cleanSelectionQuery,
+  extractHdImageFromHtml,
+  extractOriginalUrlFromGoogleScripts,
   toggleQueryFragment,
 } from "../src/visualQueryHelpers.ts";
 import { computePillPosition } from "../src/floatingPill.ts";
@@ -320,6 +322,19 @@ test("visual integration helpers clean AI Mode text, toggle tags, and place call
   assert.ok(tightPrompt.includes("### Part 3: Sixth Schedule & ADCs"));
   assert.ok(tightPrompt.includes("- Key Constitutional Articles Summary"));
   assert.ok(tightPrompt.length <= 860, `Prompt stayed compact (${tightPrompt.length} chars)`);
+
+  // HD image extraction helpers (Google AF_initDataCallback & Instagram/OG meta)
+  const fakeScript = `AF_initDataCallback({data:["tbn12345",["https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcAbc",180,320],["https://cdn.example.com/highres-diagram.png",1200,1600]]})`;
+  assert.equal(
+    extractOriginalUrlFromGoogleScripts(fakeScript, "tbn12345"),
+    "https://cdn.example.com/highres-diagram.png",
+  );
+
+  const instaHtml = `<html><head><meta property="og:image" content="https://scontent.cdninstagram.com/v/pic_hd.jpg?stp=dst-jpg&amp;oh=123" /></head></html>`;
+  assert.equal(
+    extractHdImageFromHtml(instaHtml, "https://www.instagram.com/p/xyz/"),
+    "https://scontent.cdninstagram.com/v/pic_hd.jpg?stp=dst-jpg&oh=123",
+  );
 
   const note = [
     "#### The Union Territory Model",
