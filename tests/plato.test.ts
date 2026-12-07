@@ -7,7 +7,10 @@ import {
   insertCollapsedCalloutBelowSelection,
 } from "../src/context.ts";
 import { extractJsonArray } from "../src/visualConceptExtractor.ts";
-import { insertVisualsIntoMarkdown } from "../src/visualInserter.ts";
+import {
+  insertVisualsIntoMarkdown,
+  matchNoteHeadingForSection,
+} from "../src/visualInserter.ts";
 import {
   buildNoteImagesAiPrompt,
   cleanExtractedAiModeText,
@@ -354,6 +357,32 @@ test("visual integration helpers clean AI Mode text, toggle tags, and place call
     extractHdImageFromHtml(embedHtml, "https://www.instagram.com/p/C8xYzAb1234/embed/captioned/"),
     "https://scontent.cdninstagram.com/v/full_1080.jpg?stp=dst-jpg_e35_tt6",
   );
+
+  // Match AI Mode carousel headings cleanly into structured study notes
+  const studyNote = [
+    "## Exam Answer Roadmap",
+    "4. **Judicial Independence vs. Accountability:** Constituent Assembly compromise.",
+    "",
+    "## Part III: Judicial Independence vs. Accountability (Articles 124 & 217)",
+    "Three Judges Cases & NJAC discussion.",
+    "",
+    "## Part IV: Institutional Supremacy & The Basic Structure Doctrine",
+    "Four-stage Parliament-Court war.",
+  ].join("\n");
+
+  const m1 = matchNoteHeadingForSection(
+    "4. Part III: Judicial Independence, The Collegium & NJAC (Articles 124 & 217)",
+    "These charts trace Three Judges Cases and NJAC.",
+    studyNote,
+  );
+  assert.equal(m1.anchorHeading, "Part III: Judicial Independence vs. Accountability (Articles 124 & 217)");
+
+  const m2 = matchNoteHeadingForSection(
+    "5. Part IV: Institutional Supremacy & The Basic Structure Doctrine (Unit 2D)",
+    "Timelines and case-law matrices",
+    studyNote,
+  );
+  assert.equal(m2.anchorHeading, "Part IV: Institutional Supremacy & The Basic Structure Doctrine");
 
   const note = [
     "#### The Union Territory Model",

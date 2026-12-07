@@ -38,6 +38,7 @@ export interface VisualConceptSuggestion {
 }
 
 export type ImageSourceName =
+  | "Google"
   | "Wikipedia"
   | "Wikimedia"
   | "DuckDuckGo"

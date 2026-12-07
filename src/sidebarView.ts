@@ -38,6 +38,301 @@ export interface SidebarModelChoice {
   label: string;
 }
 
+export interface AiModeCarouselImageResolved {
+  url: string;
+  thumbUrl: string;
+  sourcePageUrl: string;
+  title: string;
+}
+
+export interface AiModeCarouselSectionResolved {
+  sectionTitle: string;
+  summary: string;
+  images: AiModeCarouselImageResolved[];
+}
+
+interface RawCarouselSection {
+  sectionTitle: string;
+  summary: string;
+  images: Array<{ imageUrl: string; thumbUrl: string; sourcePageUrl: string; title: string }>;
+}
+
+const WEBVIEW_IMAGE_RESOLVER_SOURCE = `
+function isBadOrCroppedUrl(u) {
+  if (!u || u.startsWith("data:")) return true;
+  if (/encrypted-tbn\\d*\\.gstatic\\.com|gstatic\\.com\\/images|google\\.com\\//i.test(u)) return true;
+  if (/googleusercontent\\.com\\/.*(?:=[^/]*-c\\b|[?&]c=)/i.test(u)) return true;
+  if (/[?&](?:crop=1|fit=crop|c=7)/i.test(u)) return true;
+  if (/cdninstagram\\.com|fbcdn\\.net/i.test(u) && (/[?&]stp=c\\d+/i.test(u) || /\\/(?:s|p)\\d{2,4}x\\d{2,4}\\//i.test(u))) return true;
+  return false;
+}
+
+function resolveBestFromSrcset(img) {
+  const raw = img.getAttribute("srcset") || "";
+  if (!raw) return "";
+  const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+  let bestUrl = "";
+  let bestW = -1;
+  for (const p of parts) {
+    const [url, desc] = p.split(/\\s+/);
+    if (!url || isBadOrCroppedUrl(url)) continue;
+    const w = desc && desc.endsWith("w") ? parseInt(desc, 10) : 0;
+    if (w >= bestW) { bestW = w; bestUrl = url; }
+  }
+  return bestUrl;
+}
+
+function resolveFromScriptsByTbnid(token) {
+  if (!token) return "";
+  const scripts = document.querySelectorAll("script");
+  for (const sc of scripts) {
+    const txt = sc.textContent || "";
+    const idx = txt.indexOf(token);
+    if (idx < 0) continue;
+    const slice = txt.slice(Math.max(0, idx - 600), idx + 1800);
+    const matches = Array.from(slice.matchAll(/\\["(https?:\\/\\/[^"\\\\]+(?:\\\\.[^"\\\\]+)*)",\\s*(\\d{2,5}),\\s*(\\d{2,5})\\]/g));
+    let bestUrl = "";
+    let bestArea = 0;
+    for (const m of matches) {
+      const cand = m[1].replace(/\\\\u0026/gi, "&").replace(/\\\\\\//g, "/");
+      if (isBadOrCroppedUrl(cand)) continue;
+      const area = (parseInt(m[2], 10) || 0) * (parseInt(m[3], 10) || 0);
+      if (area > bestArea) { bestArea = area; bestUrl = cand; }
+    }
+    if (bestUrl) return bestUrl;
+  }
+  return "";
+}
+
+function resolveImgHdInfo(img) {
+  const thumbUrl = img.currentSrc || img.src || "";
+  const onGoogle = /google\\./i.test(location.hostname);
+  const fromSrcset = resolveBestFromSrcset(img);
+  const uncroppedSelf = !isBadOrCroppedUrl(thumbUrl) ? thumbUrl : "";
+
+  if (!onGoogle) {
+    return {
+      imageUrl: fromSrcset || uncroppedSelf || thumbUrl,
+      thumbUrl,
+      sourcePageUrl: location.href,
+      title: (img.getAttribute("alt") || "").trim(),
+    };
+  }
+
+  let imgurlFromLink = "";
+  let sourcePageUrl = "";
+  let tbnidFromLink = "";
+
+  const viewerScope =
+    img.closest('[role="dialog"], [jsname="CGzTbd"], #Sva75c, #islsp, c-wiz, li, article, figure, a') ||
+    img.parentElement;
+
+  if (viewerScope) {
+    const links = viewerScope.tagName === "A"
+      ? [viewerScope]
+      : Array.from(viewerScope.querySelectorAll("a[href]"));
+    for (const a of links) {
+      const href = a.href || "";
+      if (!href) continue;
+      try {
+        const parsed = new URL(href);
+        const imgurlParam = parsed.searchParams.get("imgurl");
+        if (imgurlParam && !imgurlFromLink) imgurlFromLink = imgurlParam;
+        const tbnParam = parsed.searchParams.get("tbnid");
+        if (tbnParam && !tbnidFromLink) tbnidFromLink = tbnParam;
+        const imgrefParam = parsed.searchParams.get("imgrefurl");
+        if (imgrefParam && !sourcePageUrl) sourcePageUrl = imgrefParam;
+        if (parsed.pathname === "/url" && !sourcePageUrl) {
+          const unwrapped = parsed.searchParams.get("url") || parsed.searchParams.get("q");
+          if (unwrapped && /^https?:\\/\\//i.test(unwrapped) && !/google\\.|gstatic\\./i.test(unwrapped)) {
+            sourcePageUrl = unwrapped;
+          }
+        }
+      } catch {}
+      if (/^https?:\\/\\//i.test(href) && !/google\\.|gstatic\\./i.test(href) && !sourcePageUrl) {
+        sourcePageUrl = href;
+      }
+    }
+  }
+
+  const hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));
+  const docEl = img.closest("[data-docid], [data-tbnid]");
+  const tbnFromThumbMatch = thumbUrl.match(/tbn:(ANd9Gc[A-Za-z0-9_-]+)/);
+  const tbnid =
+    tbnidFromLink ||
+    hashParams.get("imgrc") ||
+    (docEl && (docEl.getAttribute("data-docid") || docEl.getAttribute("data-tbnid"))) ||
+    (tbnFromThumbMatch ? tbnFromThumbMatch[1] : "");
+  let scriptOriginalUrl = tbnid ? resolveFromScriptsByTbnid(tbnid) : "";
+  if (!scriptOriginalUrl && tbnFromThumbMatch && tbnFromThumbMatch[1] !== tbnid) {
+    scriptOriginalUrl = resolveFromScriptsByTbnid(tbnFromThumbMatch[1]);
+  }
+
+  let viewerImgUrl = "";
+  if (viewerScope) {
+    const sibImgs = Array.from(viewerScope.querySelectorAll("img"));
+    let bestNat = 0;
+    for (const s of sibImgs) {
+      const su = s.currentSrc || s.src || "";
+      if (isBadOrCroppedUrl(su)) continue;
+      const area = (s.naturalWidth || 0) * (s.naturalHeight || 0);
+      if (area >= bestNat) { bestNat = area; viewerImgUrl = su; }
+    }
+  }
+
+  const imageUrl =
+    (imgurlFromLink && !isBadOrCroppedUrl(imgurlFromLink) ? imgurlFromLink : "") ||
+    scriptOriginalUrl ||
+    viewerImgUrl ||
+    fromSrcset ||
+    uncroppedSelf ||
+    imgurlFromLink ||
+    thumbUrl;
+
+  return {
+    imageUrl,
+    thumbUrl,
+    sourcePageUrl,
+    title: (img.getAttribute("alt") || "").trim(),
+  };
+}
+`;
+
+const WEBVIEW_CAROUSEL_EXTRACTOR_SOURCE = `
+function isVisualHeadingEl(el) {
+  if (!el || el.nodeType !== 1) return false;
+  if (el.closest("a, button, table, ul[role='list']")) return false;
+  if (/^H[1-6]$/.test(el.tagName) || el.getAttribute("role") === "heading") return true;
+  if (!/^(DIV|P|SPAN)$/.test(el.tagName)) return false;
+  const txt = (el.innerText || "").replace(/\\s+/g, " ").trim();
+  if (txt.length < 5 || txt.length > 155) return false;
+  if (el.querySelector("img")) return false;
+  const cs = window.getComputedStyle(el);
+  const fs = parseFloat(cs.fontSize || "0");
+  const fw = parseInt(cs.fontWeight || "400", 10) || (cs.fontWeight === "bold" ? 700 : 400);
+  if (fs >= 16.5 && fw >= 500) return true;
+  if (/^(?:\\d+[.)]\\s+|Part\\s+[IVX]+:)/i.test(txt) && fs >= 14.5 && fw >= 500) return true;
+  return false;
+}
+
+function hasAnyHeadingDescendant(el) {
+  if (el.querySelector("h1,h2,h3,h4,[role='heading']")) return true;
+  const blocks = el.querySelectorAll("div, p");
+  for (let i = 0; i < Math.min(blocks.length, 40); i++) {
+    if (isVisualHeadingEl(blocks[i])) return true;
+  }
+  return false;
+}
+
+function extractCarouselSectionsFromRoot(root) {
+  if (!root) return [];
+  const allImgs = Array.from(root.querySelectorAll("img")).filter((img) => {
+    const r = img.getBoundingClientRect();
+    const src = img.currentSrc || img.src || "";
+    if (r.width < 60 || r.height < 50) return false;
+    if (/favicon|gstatic\\.com\\/images\\/branding|avatar/i.test(src)) return false;
+    return Boolean(src);
+  });
+  if (allImgs.length === 0) return [];
+
+  const groups = new Map();
+  for (const img of allImgs) {
+    let cur = img.parentElement;
+    let chosen = cur || img;
+    let steps = 0;
+    while (cur && cur !== root && cur !== document.body && steps < 6) {
+      if (hasAnyHeadingDescendant(cur)) break;
+      const txtLen = (cur.innerText || "").trim().length;
+      if (txtLen > 520) break;
+      chosen = cur;
+      cur = cur.parentElement;
+      steps++;
+    }
+    if (!groups.has(chosen)) groups.set(chosen, []);
+    groups.get(chosen).push(img);
+  }
+
+  // Gather candidate headings and summary paragraphs in DOM order inside root
+  const headingNodes = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  let node = walker.nextNode();
+  while (node) {
+    if (isVisualHeadingEl(node)) {
+      const t = (node.innerText || "").replace(/\\s+/g, " ").trim();
+      const prev = headingNodes[headingNodes.length - 1];
+      // Avoid parent + child wrapping the same heading string
+      if (!prev || prev.text !== t || !prev.el.contains(node)) {
+        headingNodes.push({ el: node, text: t });
+      }
+    }
+    node = walker.nextNode();
+  }
+
+  const rawSections = [];
+  for (const [groupEl, imgs] of groups.entries()) {
+    // Only pick genuine carousels or substantial content images
+    if (imgs.length === 0) continue;
+
+    let matchedHeading = null;
+    for (const h of headingNodes) {
+      const pos = h.el.compareDocumentPosition(groupEl);
+      if (pos & Node.DOCUMENT_POSITION_FOLLOWING) {
+        matchedHeading = h;
+      }
+    }
+
+    let summary = "";
+    if (matchedHeading) {
+      const pCandidates = Array.from(root.querySelectorAll("p, div"));
+      for (const p of pCandidates) {
+        if (p.querySelector("img") || isVisualHeadingEl(p)) continue;
+        const afterH = matchedHeading.el.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING;
+        const beforeG = groupEl.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_PRECEDING;
+        if (afterH && beforeG) {
+          const t = (p.innerText || "").replace(/\\s+/g, " ").trim();
+          if (t.length >= 25 && t.length <= 420 && t.length > summary.length) {
+            summary = t;
+          }
+        }
+      }
+    }
+
+    const seenImgKeys = new Set();
+    const resolvedImgs = [];
+    for (const img of imgs) {
+      const info = resolveImgHdInfo(img);
+      const key = (info.imageUrl || info.thumbUrl || "").split("?")[0];
+      if (!key || seenImgKeys.has(key)) continue;
+      seenImgKeys.add(key);
+      resolvedImgs.push(info);
+    }
+    if (resolvedImgs.length === 0) continue;
+
+    rawSections.push({
+      sectionTitle: matchedHeading ? matchedHeading.text : "Visual Study Aid",
+      summary,
+      images: resolvedImgs,
+    });
+  }
+
+  // Merge consecutive sections sharing the same sectionTitle
+  const merged = [];
+  for (const sec of rawSections) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.sectionTitle === sec.sectionTitle) {
+      const existing = new Set(prev.images.map((x) => x.imageUrl));
+      for (const im of sec.images) {
+        if (!existing.has(im.imageUrl)) prev.images.push(im);
+      }
+      if (!prev.summary && sec.summary) prev.summary = sec.summary;
+    } else {
+      merged.push(sec);
+    }
+  }
+  return merged;
+}
+`;
+
 export interface SidebarQueryGroup {
   concept: string;
   query: string;
@@ -87,6 +382,7 @@ export interface SidebarCallbacks {
     group?: SidebarQueryGroup,
   ) => Promise<void>;
   onInsertAiTextToNote: (aiText: string, queryHint?: string) => Promise<void>;
+  onImportAiModeCarousels: (sections: AiModeCarouselSectionResolved[]) => Promise<void>;
   onExtractNoteVisualGroups: () => Promise<SidebarQueryGroup[]>;
   onOpenFullNoteIllustrator: () => Promise<void>;
   onJumpToAnchor: (group: SidebarQueryGroup) => Promise<void>;
@@ -464,6 +760,14 @@ export class PlatoSidebarView extends ItemView {
       cls: "plato-action-btn",
       attr: { type: "button", title: "Insert collapsed below your selected text in the note" },
     });
+    const addCarouselsBtn = this.aiCaptureActionsEl.createEl("button", {
+      text: "+ Carousels",
+      cls: "plato-action-btn",
+      attr: {
+        type: "button",
+        title: "Extract Google AI Mode image carousels by section and place them into your note",
+      },
+    });
 
     copyAiBtn.addEventListener("click", async () => {
       const text = await this.extractAiModeTextFromWebview();
@@ -496,6 +800,19 @@ export class PlatoSidebarView extends ItemView {
         window.setTimeout(() => addAiNoteBtn.setText("+ Note"), 1500);
       } finally {
         addAiNoteBtn.disabled = false;
+      }
+    });
+
+    addCarouselsBtn.addEventListener("click", async () => {
+      addCarouselsBtn.disabled = true;
+      const origText = addCarouselsBtn.getText();
+      addCarouselsBtn.setText("...");
+      try {
+        const rawSections = await this.extractAiModeCarouselsFromWebview();
+        await this.processImportedCarouselSections(rawSections);
+      } finally {
+        addCarouselsBtn.disabled = false;
+        addCarouselsBtn.setText(origText);
       }
     });
 
@@ -1122,6 +1439,18 @@ export class PlatoSidebarView extends ItemView {
           return;
         }
 
+        if (msg.startsWith("__VNI_IMPORT_CAROUSELS__:") && this.mode === "ai-mode") {
+          try {
+            const rawSections = JSON.parse(
+              msg.slice("__VNI_IMPORT_CAROUSELS__:".length),
+            ) as RawCarouselSection[];
+            void this.processImportedCarouselSections(rawSections);
+          } catch {
+            // Ignore malformed carousel payload
+          }
+          return;
+        }
+
         if (msg.startsWith("__VNI_COPY_HD__:") || msg.startsWith("__VNI_INSERT_HD__:")) {
           const isInsert = msg.startsWith("__VNI_INSERT_HD__:");
           const rawJson = msg.slice(isInsert ? "__VNI_INSERT_HD__:".length : "__VNI_COPY_HD__:".length);
@@ -1246,12 +1575,76 @@ export class PlatoSidebarView extends ItemView {
     return raw || thumb;
   }
 
+  private async processImportedCarouselSections(rawSections: RawCarouselSection[]): Promise<void> {
+    if (!rawSections || rawSections.length === 0) {
+      new Notice("No image carousels found in this Google AI Mode response yet.");
+      return;
+    }
+
+    const totalImgs = rawSections.reduce((acc, s) => acc + s.images.length, 0);
+    const loading = new Notice(`Resolving HD URLs for ${totalImgs} carousel image(s)...`, 0);
+
+    try {
+      const resolvedSections: AiModeCarouselSectionResolved[] = await Promise.all(
+        rawSections.map(async (sec) => {
+          const resolvedImgs = await Promise.all(
+            sec.images.slice(0, 8).map(async (img) => {
+              const best = await this.resolveBestHdImageUrl(img);
+              return {
+                url: best || img.imageUrl || img.thumbUrl,
+                thumbUrl: img.thumbUrl || best || img.imageUrl,
+                sourcePageUrl: img.sourcePageUrl || "",
+                title: img.title || sec.sectionTitle,
+              };
+            }),
+          );
+          return {
+            sectionTitle: sec.sectionTitle,
+            summary: sec.summary,
+            images: resolvedImgs.filter((x) => Boolean(x.url)),
+          };
+        }),
+      );
+
+      loading.hide();
+      await this.callbacks.onImportAiModeCarousels(
+        resolvedSections.filter((s) => s.images.length > 0),
+      );
+    } catch (err) {
+      loading.hide();
+      const msg = err instanceof Error ? err.message : String(err);
+      new Notice(`Carousel import failed: ${msg}`, 6000);
+    }
+  }
+
+  private async extractAiModeCarouselsFromWebview(): Promise<RawCarouselSection[]> {
+    if (!this.webviewEl?.executeJavaScript) return [];
+    try {
+      const script = `(() => {
+        ${WEBVIEW_IMAGE_RESOLVER_SOURCE}
+        ${WEBVIEW_CAROUSEL_EXTRACTOR_SOURCE}
+        const root =
+          document.querySelector('[data-container-id="ai-overview"]') ||
+          document.querySelector('[role="main"]') ||
+          document.querySelector('#search') ||
+          document.body;
+        return extractCarouselSectionsFromRoot(root);
+      })()`;
+      const result = await this.webviewEl.executeJavaScript<RawCarouselSection[]>(script, false);
+      return Array.isArray(result) ? result : [];
+    } catch {
+      return [];
+    }
+  }
+
   private async injectWebviewImageTools(): Promise<void> {
     if (!this.webviewEl?.executeJavaScript) return;
     try {
       const script = `(() => {
         if (window.__vniImageToolsInstalled) return;
         window.__vniImageToolsInstalled = true;
+
+        ${WEBVIEW_IMAGE_RESOLVER_SOURCE}
 
         const bar = document.createElement("div");
         bar.setAttribute("data-vni-img-bar", "1");
@@ -1278,144 +1671,6 @@ export class PlatoSidebarView extends ItemView {
 
         let activeImg = null;
         let hideTimer = null;
-
-        function isBadOrCroppedUrl(u) {
-          if (!u || u.startsWith("data:")) return true;
-          if (/encrypted-tbn\\d*\\.gstatic\\.com|gstatic\\.com\\/images|google\\.com\\//i.test(u)) return true;
-          if (/googleusercontent\\.com\\/.*(?:=[^/]*-c\\b|[?&]c=)/i.test(u)) return true;
-          if (/[?&](?:crop=1|fit=crop|c=7)/i.test(u)) return true;
-          if (/cdninstagram\\.com|fbcdn\\.net/i.test(u) && (/[?&]stp=c\\d+/i.test(u) || /\\/(?:s|p)\\d{2,4}x\\d{2,4}\\//i.test(u))) return true;
-          return false;
-        }
-
-        function resolveBestFromSrcset(img) {
-          const raw = img.getAttribute("srcset") || "";
-          if (!raw) return "";
-          const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
-          let bestUrl = "";
-          let bestW = -1;
-          for (const p of parts) {
-            const [url, desc] = p.split(/\\s+/);
-            if (!url || isBadOrCroppedUrl(url)) continue;
-            const w = desc && desc.endsWith("w") ? parseInt(desc, 10) : 0;
-            if (w >= bestW) { bestW = w; bestUrl = url; }
-          }
-          return bestUrl;
-        }
-
-        function resolveFromScriptsByTbnid(tbnid) {
-          if (!tbnid) return "";
-          const scripts = document.querySelectorAll("script");
-          for (const sc of scripts) {
-            const txt = sc.textContent || "";
-            const idx = txt.indexOf(tbnid);
-            if (idx < 0) continue;
-            const slice = txt.slice(idx, idx + 1800);
-            const matches = Array.from(slice.matchAll(/\\["(https?:\\/\\/[^"\\\\]+(?:\\\\.[^"\\\\]+)*)",\\s*(\\d{2,5}),\\s*(\\d{2,5})\\]/g));
-            let bestUrl = "";
-            let bestArea = 0;
-            for (const m of matches) {
-              const cand = m[1].replace(/\\\\u0026/gi, "&").replace(/\\\\\\//g, "/");
-              if (isBadOrCroppedUrl(cand)) continue;
-              const area = (parseInt(m[2], 10) || 0) * (parseInt(m[3], 10) || 0);
-              if (area > bestArea) { bestArea = area; bestUrl = cand; }
-            }
-            if (bestUrl) return bestUrl;
-          }
-          return "";
-        }
-
-        function resolveImgHdInfo(img) {
-          const thumbUrl = img.currentSrc || img.src || "";
-          const onGoogle = /google\\./i.test(location.hostname);
-          const fromSrcset = resolveBestFromSrcset(img);
-          const uncroppedSelf = !isBadOrCroppedUrl(thumbUrl) ? thumbUrl : "";
-
-          // On external sites (e.g. Instagram post opened directly), use THIS image's own srcset / full src directly
-          if (!onGoogle) {
-            return {
-              imageUrl: fromSrcset || uncroppedSelf || thumbUrl,
-              thumbUrl,
-              sourcePageUrl: location.href,
-              title: (img.getAttribute("alt") || "").trim(),
-            };
-          }
-
-          let imgurlFromLink = "";
-          let sourcePageUrl = "";
-          let tbnidFromLink = "";
-
-          // 1. Check container / dialog / Google Images viewer links FIRST (exact original imgurl & tbnid)
-          const viewerScope =
-            img.closest('[role="dialog"], [jsname="CGzTbd"], #Sva75c, #islsp, c-wiz, li, article, figure') ||
-            img.parentElement;
-
-          if (viewerScope) {
-            const links = Array.from(viewerScope.querySelectorAll("a[href]"));
-            for (const a of links) {
-              const href = a.href || "";
-              if (!href) continue;
-              try {
-                const parsed = new URL(href);
-                const imgurlParam = parsed.searchParams.get("imgurl");
-                if (imgurlParam && !imgurlFromLink) imgurlFromLink = imgurlParam;
-                const tbnParam = parsed.searchParams.get("tbnid");
-                if (tbnParam && !tbnidFromLink) tbnidFromLink = tbnParam;
-                const imgrefParam = parsed.searchParams.get("imgrefurl");
-                if (imgrefParam && !sourcePageUrl) sourcePageUrl = imgrefParam;
-                if (parsed.pathname === "/url" && !sourcePageUrl) {
-                  const unwrapped = parsed.searchParams.get("url") || parsed.searchParams.get("q");
-                  if (unwrapped && /^https?:\\/\\//i.test(unwrapped) && !/google\\.|gstatic\\./i.test(unwrapped)) {
-                    sourcePageUrl = unwrapped;
-                  }
-                }
-              } catch {}
-              if (/^https?:\\/\\//i.test(href) && !/google\\.|gstatic\\./i.test(href) && !sourcePageUrl) {
-                sourcePageUrl = href;
-              }
-            }
-          }
-
-          // 2. Check Google embedded script map via tbnid (always stores uncropped full original URL)
-          const hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));
-          const docEl = img.closest("[data-docid], [data-tbnid]");
-          const tbnid =
-            tbnidFromLink ||
-            hashParams.get("imgrc") ||
-            (docEl && (docEl.getAttribute("data-docid") || docEl.getAttribute("data-tbnid"))) ||
-            "";
-          const scriptOriginalUrl = tbnid ? resolveFromScriptsByTbnid(tbnid) : "";
-
-          // 3. Check viewer sibling <img> (e.g. loaded high-res sFlh5c) & srcset
-          let viewerImgUrl = "";
-          if (viewerScope) {
-            const sibImgs = Array.from(viewerScope.querySelectorAll("img"));
-            let bestNat = 0;
-            for (const s of sibImgs) {
-              const su = s.currentSrc || s.src || "";
-              if (isBadOrCroppedUrl(su)) continue;
-              const area = (s.naturalWidth || 0) * (s.naturalHeight || 0);
-              if (area >= bestNat) { bestNat = area; viewerImgUrl = su; }
-            }
-          }
-
-          // Prefer true original uncropped URLs BEFORE any preview thumbnail
-          const imageUrl =
-            (imgurlFromLink && !isBadOrCroppedUrl(imgurlFromLink) ? imgurlFromLink : "") ||
-            scriptOriginalUrl ||
-            viewerImgUrl ||
-            fromSrcset ||
-            uncroppedSelf ||
-            imgurlFromLink ||
-            thumbUrl;
-
-          return {
-            imageUrl,
-            thumbUrl,
-            sourcePageUrl,
-            title: (img.getAttribute("alt") || "").trim(),
-          };
-        }
 
         function positionBar(img) {
           const rect = img.getBoundingClientRect();
@@ -1515,6 +1770,8 @@ export class PlatoSidebarView extends ItemView {
     try {
       const script = `(() => {
         ${WEBVIEW_NODE_TO_MD_SOURCE}
+        ${WEBVIEW_IMAGE_RESOLVER_SOURCE}
+        ${WEBVIEW_CAROUSEL_EXTRACTOR_SOURCE}
 
         const MAIN_SEL = '[role="main"], #search, body';
         const GOOD_SEL = 'button[aria-label*="Good response" i], button[aria-label*="Thumbs up" i], [role="button"][aria-label*="Good response" i], [role="button"][aria-label*="Thumbs up" i]';
@@ -1576,6 +1833,36 @@ export class PlatoSidebarView extends ItemView {
             });
 
             bar.appendChild(btn);
+
+            const turnRootForImgs = findTurnRoot(bar, matchSel);
+            const hasImages = Array.from(turnRootForImgs.querySelectorAll("img")).some((im) => {
+              const r = im.getBoundingClientRect();
+              return r.width >= 60 && r.height >= 50;
+            });
+
+            if (hasImages && !bar.querySelector('[data-vni-carousels-btn="1"]')) {
+              const carBtn = document.createElement("button");
+              carBtn.type = "button";
+              carBtn.textContent = "+ Carousels";
+              carBtn.setAttribute("data-vni-carousels-btn", "1");
+              carBtn.title = "Extract all image carousels from this reply by section and place into your note";
+              carBtn.style.cssText =
+                "margin-left:6px;padding:3px 10px;border-radius:999px;border:1px solid rgba(138,180,248,0.55);background:rgba(138,180,248,0.2);color:inherit;font-size:12px;font-weight:600;line-height:1.4;cursor:pointer;display:inline-flex;align-items:center;vertical-align:middle;";
+
+              carBtn.addEventListener("click", (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                const tr = findTurnRoot(bar, matchSel);
+                const sections = extractCarouselSectionsFromRoot(tr);
+                console.log("__VNI_IMPORT_CAROUSELS__:" + JSON.stringify(sections));
+                carBtn.textContent = "✓ Opened";
+                window.setTimeout(() => {
+                  carBtn.textContent = "+ Carousels";
+                }, 1600);
+              });
+
+              bar.appendChild(carBtn);
+            }
           }
         }
 

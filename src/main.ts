@@ -15,6 +15,7 @@ import {
   PlatoSidebarMode,
   PlatoSidebarView,
   SidebarQueryGroup,
+  type AiModeCarouselSectionResolved,
 } from "./sidebarView";
 import {
   AIProvider,
@@ -33,6 +34,7 @@ import { findCandidatesForSuggestion, rankCandidatesLocally } from "./visualImag
 import {
   inferExtensionFromUrlOrMime,
   insertVisualsIntoMarkdown,
+  matchNoteHeadingForSection,
   slugifyFilename,
   type VisualInsertOperation,
 } from "./visualInserter";
@@ -254,6 +256,9 @@ export default class PlatoReaderPlugin extends Plugin {
         },
         onInsertAiTextToNote: async (aiText, queryHint) => {
           await this.insertAiModeTextIntoNote(aiText, queryHint);
+        },
+        onImportAiModeCarousels: async (sections) => {
+          await this.importAiModeCarouselsToNote(sections);
         },
         onExtractNoteVisualGroups: async () => this.extractSidebarVisualGroups(),
         onOpenFullNoteIllustrator: async () => {
@@ -1685,6 +1690,79 @@ export default class PlatoReaderPlugin extends Plugin {
     );
 
     new Notice(`Added collapsed AI Mode note to "${targetFile.basename}".`);
+  }
+
+  private async importAiModeCarouselsToNote(
+    sections: AiModeCarouselSectionResolved[],
+  ): Promise<void> {
+    const file = this.getTargetMarkdownFile();
+    if (!file) {
+      new Notice("Open a Markdown note first to arrange these carousels into it.");
+      return;
+    }
+
+    const noteContent = await this.app.vault.read(file);
+    const plannedItems: PlannedVisualItem[] = sections
+      .map((sec, idx) => {
+        const cleanTitle = sec.sectionTitle
+          .replace(/^(?:\d+[.)]\s*)?(?:Part\s+[IVX]+:\s*)?/i, "")
+          .trim() || sec.sectionTitle;
+        const anchor = matchNoteHeadingForSection(sec.sectionTitle, sec.summary, noteContent);
+        const candidates: ImageCandidate[] = sec.images.map((img, ii) => ({
+          url: img.url,
+          thumbnailUrl: img.thumbUrl || img.url,
+          title: img.title || `${cleanTitle} (${ii + 1})`,
+          source: "Google",
+          sourcePageUrl: img.sourcePageUrl || undefined,
+          width: 0,
+          height: 0,
+        }));
+
+        return {
+          suggestion: {
+            id: `aimode-car-${idx + 1}`,
+            concept: cleanTitle,
+            relatedText: sec.summary || cleanTitle,
+            anchorHeading: anchor.anchorHeading,
+            anchorSnippet: anchor.anchorSnippet,
+            visualObjective: sec.summary || cleanTitle,
+            imageCategory: "AI MODE CAROUSEL",
+            primarySearchQuery: cleanTitle,
+            alternativeSearchQueries: [],
+            searchQueries: [cleanTitle],
+            preferredSources: ["Google"],
+            placementInstruction: "",
+            academicRelevance: sec.summary,
+            historicalAccuracyRequirements: [],
+            priority: "high" as const,
+            caption: sec.summary || cleanTitle,
+          },
+          candidates,
+          selectedIndex: 0,
+          enabled: candidates.length > 0,
+          caption: sec.summary || cleanTitle,
+          widthPx: this.settings.visualImageWidthPx,
+        };
+      })
+      .filter((it) => it.candidates.length > 0);
+
+    if (plannedItems.length === 0) {
+      new Notice("No carousel images found to arrange into your note.");
+      return;
+    }
+
+    new VisualPreviewModal({
+      app: this.app,
+      items: plannedItems,
+      defaultWidthPx: this.settings.visualImageWidthPx,
+      embedMode: this.settings.visualEmbedMode,
+      embedAsGallery: true,
+      searchConfig: this.buildVisualSearchConfig(),
+      http: this.visualHttp,
+      onConfirm: async (selected, embedAsGallery) => {
+        await this.downloadAndInsertVisuals(file, selected, embedAsGallery);
+      },
+    }).open();
   }
 
   private async illustrateActiveNote(showPreviewModal: boolean): Promise<void> {
