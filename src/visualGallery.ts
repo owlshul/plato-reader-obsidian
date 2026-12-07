@@ -119,6 +119,13 @@ function replaceCodeBlockLines(
       const nextLines = transformBlock(lines.slice(section.lineStart, section.lineEnd + 1));
       if (!nextLines) return content;
       lines.splice(section.lineStart, section.lineEnd - section.lineStart + 1, ...nextLines);
+      if (nextLines.length === 0) {
+        if (section.lineStart > 0 && lines[section.lineStart - 1] === "" && lines[section.lineStart] === "") {
+          lines.splice(section.lineStart, 1);
+        } else if (section.lineStart === 0 && lines[0] === "") {
+          lines.splice(0, 1);
+        }
+      }
       updated = true;
       return lines.join("\n");
     })
@@ -174,14 +181,35 @@ export function renderVisualGalleryBlock(
   });
 
   // Prevent CodeMirror Live Preview from collapsing the widget while interacting/dragging
-  card.addEventListener("mousedown", (e) => {
+  const stopCmLeak = (e: Event) => {
     const target = e.target as HTMLElement | null;
     if (target?.closest("button, input, a, .vni-gallery-resize-handle")) {
       e.stopPropagation();
     }
-  });
+  };
+  card.addEventListener("mousedown", stopCmLeak);
+  card.addEventListener("pointerdown", stopCmLeak);
 
   const stage = card.createDiv({ cls: "vni-gallery-stage" });
+
+  const deleteBtn = stage.createEl("button", {
+    cls: "vni-gallery-delete-btn",
+    attr: { title: "Delete carousel", "aria-label": "Delete carousel", type: "button" },
+  });
+  deleteBtn.innerHTML =
+    `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg>`;
+  deleteBtn.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  deleteBtn.addEventListener("click", async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const ok = await replaceCodeBlockLines(app, el, ctx, () => []);
+    if (ok) {
+      new Notice("Removed carousel from note.");
+    }
+  });
   const applyStageSize = (w: number) => {
     const clamped = Math.round(Math.max(220, Math.min(960, w)));
     currentWidth = clamped;

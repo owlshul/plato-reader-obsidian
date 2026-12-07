@@ -1,8 +1,9 @@
 import { Component, ItemView, MarkdownRenderer, Notice, Platform, WorkspaceLeaf } from "obsidian";
 import { AIProvider, PlatoReaderSettings, SidebarEntry, SidebarSession } from "./types";
-import { findCandidatesForSuggestion, rankCandidatesLocally, searchDuckDuckGoImages } from "./visualImageSearch";
+import { findCandidatesForSuggestion, rankCandidatesLocally } from "./visualImageSearch";
 import {
   WEBVIEW_NODE_TO_MD_SOURCE,
+  buildCarouselSectionQuery,
   buildGoogleAiModeUrl,
   buildGoogleImagesUrl,
   buildNoteImagesAiPrompt,
@@ -82,6 +83,15 @@ function resolveBestFromSrcset(img) {
   return bestUrl;
 }
 
+function decodeScriptEscapedUrl(u) {
+  return u
+    .replace(/\\\\u0026/gi, "&")
+    .replace(/\\\\u003d/gi, "=")
+    .replace(/\\\\x26/gi, "&")
+    .replace(/\\\\x3d/gi, "=")
+    .replace(/\\\\\\//g, "/");
+}
+
 function resolveFromScriptsByTbnid(token) {
   if (!token) return "";
   const scripts = document.querySelectorAll("script");
@@ -89,12 +99,12 @@ function resolveFromScriptsByTbnid(token) {
     const txt = sc.textContent || "";
     const idx = txt.indexOf(token);
     if (idx < 0) continue;
-    const slice = txt.slice(Math.max(0, idx - 600), idx + 1800);
+    const slice = txt.slice(Math.max(0, idx - 1200), idx + 2400);
     const matches = Array.from(slice.matchAll(/\\["(https?:\\/\\/[^"\\\\]+(?:\\\\.[^"\\\\]+)*)",\\s*(\\d{2,5}),\\s*(\\d{2,5})\\]/g));
     let bestUrl = "";
     let bestArea = 0;
     for (const m of matches) {
-      const cand = m[1].replace(/\\\\u0026/gi, "&").replace(/\\\\\\//g, "/");
+      const cand = decodeScriptEscapedUrl(m[1]);
       if (isBadOrCroppedUrl(cand)) continue;
       const area = (parseInt(m[2], 10) || 0) * (parseInt(m[3], 10) || 0);
       if (area > bestArea) { bestArea = area; bestUrl = cand; }
@@ -112,12 +122,12 @@ function resolveFromScriptsByTitle(titleHint) {
     const txt = sc.textContent || "";
     const tIdx = txt.indexOf(cleanHint);
     if (tIdx < 0) continue;
-    const slice = txt.slice(Math.max(0, tIdx - 2200), tIdx + 800);
+    const slice = txt.slice(Math.max(0, tIdx - 2400), tIdx + 1200);
     const matches = Array.from(slice.matchAll(/\\["(https?:\\/\\/[^"\\\\]+(?:\\\\.[^"\\\\]+)*)",\\s*(\\d{2,5}),\\s*(\\d{2,5})\\]/g));
     let bestUrl = "";
     let bestArea = 0;
     for (const m of matches) {
-      const cand = m[1].replace(/\\\\u0026/gi, "&").replace(/\\\\\\//g, "/");
+      const cand = decodeScriptEscapedUrl(m[1]);
       if (isBadOrCroppedUrl(cand)) continue;
       const area = (parseInt(m[2], 10) || 0) * (parseInt(m[3], 10) || 0);
       if (area > bestArea) { bestArea = area; bestUrl = cand; }
@@ -134,7 +144,14 @@ function resolveImgHdInfo(img) {
     img.getAttribute("data-iurl") ||
     img.getAttribute("data-ou") ||
     "";
-  const altTitle = (img.getAttribute("alt") || "").trim();
+  let altTitle = (img.getAttribute("alt") || img.getAttribute("aria-label") || "").trim();
+  const cardScope = img.closest('[role="listitem"], figure, li, a');
+  if (!altTitle && cardScope) {
+    const txt = (cardScope.innerText || "").replace(/\\s+/g, " ").trim();
+    if (txt.length >= 6 && txt.length <= 120) {
+      altTitle = txt;
+    }
+  }
   const onGoogle = /google\\./i.test(location.hostname);
   const fromSrcset = resolveBestFromSrcset(img);
   const uncroppedSelf = !isBadOrCroppedUrl(dataAttrUrl)
@@ -285,7 +302,7 @@ function extractCarouselSectionsFromRoot(root) {
     while (cur && cur !== root && cur !== document.body && steps < 6) {
       if (hasAnyHeadingDescendant(cur)) break;
       const txtLen = (cur.innerText || "").trim().length;
-      if (txtLen > 520) break;
+      if (txtLen > 900) break;
       chosen = cur;
       cur = cur.parentElement;
       steps++;
@@ -379,55 +396,77 @@ async function extractCarouselSectionsWithProbe(root) {
   let probeCount = 0;
 
   for (const sec of sections) {
+    let secProbes = 0;
     for (const item of sec.images) {
-      if (probeCount >= 12) break;
+      if (probeCount >= 12 || secProbes >= 3) break;
       if (!isBadOrCroppedUrl(item.imageUrl)) continue;
       const imgEl = item._imgEl;
       if (!imgEl) continue;
-      const clickTarget = imgEl.closest('a, [role="button"], [jsaction]') || imgEl;
+
+      const interactiveParent = imgEl.closest('[jsaction], [role="button"], a[href*="/imgres"], a[href^="#"], button, [tabindex]');
+      const plainAnchor = imgEl.closest("a[href]");
+      if (plainAnchor && !interactiveParent) {
+        // Avoid navigating the webview to external article pages during automated extraction
+        continue;
+      }
+      const clickTarget = interactiveParent || imgEl;
       if (!clickTarget || typeof clickTarget.click !== "function") continue;
+
       probeCount++;
+      secProbes++;
       try {
+        const beforeSrcs = new Set(
+          Array.from(document.querySelectorAll("img"))
+            .map((i) => i.currentSrc || i.src || "")
+            .filter((u) => /^https?:/i.test(u))
+        );
         clickTarget.click();
-        await sleep(300);
-        const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [jsname="CGzTbd"], #Sva75c'));
-        const panel = dialogs[dialogs.length - 1] || document.body;
-        const candImgs = Array.from(panel.querySelectorAll("img"));
+
         let bestUrl = "";
-        let bestArea = 0;
-        for (const ci of candImgs) {
-          const r = ci.getBoundingClientRect();
-          if (r.width < 120 || r.height < 100) continue;
-          const u = ci.currentSrc || ci.src || "";
-          if (isBadOrCroppedUrl(u)) continue;
-          const area = (ci.naturalWidth || r.width) * (ci.naturalHeight || r.height);
-          if (area >= bestArea) { bestArea = area; bestUrl = u; }
+        let visitHref = item.sourcePageUrl || "";
+        for (let tick = 0; tick < 6; tick++) {
+          await sleep(70);
+          const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"], [jsname="CGzTbd"], #Sva75c, #islsp'));
+          const panel = dialogs[dialogs.length - 1] || document.body;
+          const candImgs = Array.from(panel.querySelectorAll("img"));
+          let bestArea = 0;
+          for (const ci of candImgs) {
+            const r = ci.getBoundingClientRect();
+            if (r.width < 130 || r.height < 100) continue;
+            const u = ci.currentSrc || ci.src || "";
+            if (isBadOrCroppedUrl(u)) continue;
+            if (panel === document.body && beforeSrcs.has(u)) continue;
+            const area = (ci.naturalWidth || r.width) * (ci.naturalHeight || r.height);
+            if (area >= bestArea) { bestArea = area; bestUrl = u; }
+          }
+          const links = Array.from(panel.querySelectorAll("a[href]"));
+          for (const a of links) {
+            const h = a.href || "";
+            try {
+              const p = new URL(h);
+              const iu = p.searchParams.get("imgurl");
+              if (iu && !isBadOrCroppedUrl(iu) && !bestUrl) bestUrl = iu;
+              if (p.pathname === "/url" && !visitHref) {
+                const u = p.searchParams.get("url") || p.searchParams.get("q");
+                if (u && !/google\\.|gstatic\\./i.test(u)) visitHref = u;
+              }
+            } catch {}
+            if (/^https?:\\/\\//i.test(h) && !/google\\.|gstatic\\./i.test(h) && !visitHref) visitHref = h;
+          }
+          if (bestUrl) break;
         }
-        const links = Array.from(panel.querySelectorAll("a[href]"));
-        let visitHref = "";
-        for (const a of links) {
-          const h = a.href || "";
-          try {
-            const p = new URL(h);
-            const iu = p.searchParams.get("imgurl");
-            if (iu && !isBadOrCroppedUrl(iu) && !bestUrl) bestUrl = iu;
-            if (p.pathname === "/url" && !visitHref) {
-              const u = p.searchParams.get("url") || p.searchParams.get("q");
-              if (u && !/google\\.|gstatic\\./i.test(u)) visitHref = u;
-            }
-          } catch {}
-          if (/^https?:\\/\\//i.test(h) && !/google\\.|gstatic\\./i.test(h) && !visitHref) visitHref = h;
-        }
+
         if (bestUrl) item.imageUrl = bestUrl;
         if (visitHref && !item.sourcePageUrl) item.sourcePageUrl = visitHref;
 
-        const closeBtn = panel.querySelector('button[aria-label*="Close" i], [role="button"][aria-label*="Close" i], button[aria-label*="Back" i]');
-        if (closeBtn && typeof closeBtn.click === "function") {
-          closeBtn.click();
-        } else {
-          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+        const closeBtns = Array.from(
+          document.querySelectorAll('[role="dialog"] button[aria-label*="Close" i], [role="dialog"] button[aria-label*="Back" i], button[aria-label*="Close" i], [role="button"][aria-label*="Close" i]')
+        );
+        for (const cb of closeBtns) {
+          if (typeof cb.click === "function") cb.click();
         }
-        await sleep(120);
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+        await sleep(140);
       } catch {}
     }
   }
@@ -1682,6 +1721,23 @@ export class PlatoSidebarView extends ItemView {
     return raw || thumb;
   }
 
+  private async runWithConcurrency<T, R>(
+    items: T[],
+    concurrency: number,
+    worker: (item: T, index: number) => Promise<R>,
+  ): Promise<R[]> {
+    const results = new Array<R>(items.length);
+    let cursor = 0;
+    const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+      while (cursor < items.length) {
+        const idx = cursor++;
+        results[idx] = await worker(items[idx], idx);
+      }
+    });
+    await Promise.all(runners);
+    return results;
+  }
+
   private async processImportedCarouselSections(rawSections: RawCarouselSection[]): Promise<void> {
     if (!rawSections || rawSections.length === 0) {
       new Notice("No image carousels found in this Google AI Mode response yet.");
@@ -1692,48 +1748,116 @@ export class PlatoSidebarView extends ItemView {
     const loading = new Notice(`Resolving HD URLs for ${totalImgs} carousel image(s)...`, 0);
 
     try {
-      const resolvedSections: AiModeCarouselSectionResolved[] = await Promise.all(
-        rawSections.map(async (sec) => {
-          const resolvedImgs = await Promise.all(
-            sec.images.slice(0, 8).map(async (img) => {
-              let best = await this.resolveBestHdImageUrl(img);
-              let thumb = img.thumbUrl && !img.thumbUrl.startsWith("data:") ? img.thumbUrl : "";
+      const resolvedSections: AiModeCarouselSectionResolved[] = await this.runWithConcurrency(
+        rawSections,
+        2,
+        async (sec, sIdx) => {
+          const rawItems = sec.images.slice(0, 8);
+          const targetCount = Math.min(8, rawItems.length);
+          const uncroppedSlides: AiModeCarouselImageResolved[] = [];
+          const nonDataFallbacks: AiModeCarouselImageResolved[] = [];
+          const seenKeys = new Set<string>();
+          const missingTitleHints: string[] = [];
 
-              // Never embed raw data:image base64 thumbnails; resolve real HTTP image via title search instead
-              if (!best || best.startsWith("data:")) {
-                const lookupQuery = (img.title || sec.sectionTitle || "").replace(/\.{2,}$/, "").trim();
-                if (lookupQuery.length >= 6) {
-                  try {
-                    const ddg = await searchDuckDuckGoImages(lookupQuery, this.callbacks.http);
-                    const picked = ddg.find((c) => c.url && !isCroppedOrThumbUrl(c.url)) ?? ddg[0];
-                    if (picked?.url) {
-                      best = picked.url;
-                      thumb = picked.thumbnailUrl || picked.url;
-                    }
-                  } catch {
-                    // Ignore lookup timeout
-                  }
-                }
-              }
+          const pushSlide = (list: AiModeCarouselImageResolved[], slide: AiModeCarouselImageResolved): void => {
+            const key = slide.url.split("#")[0].trim();
+            if (!key || seenKeys.has(key)) return;
+            seenKeys.add(key);
+            list.push(slide);
+          };
 
-              if (!best || best.startsWith("data:")) {
-                return null;
-              }
+          const probed = await this.runWithConcurrency(rawItems, 4, async (img) => {
+            const best = await this.resolveBestHdImageUrl(img);
+            return { img, best };
+          });
 
-              return {
+          for (const { img, best } of probed) {
+            const thumb = img.thumbUrl && !img.thumbUrl.startsWith("data:") ? img.thumbUrl : "";
+            const title = (img.title || sec.sectionTitle || "").trim();
+            if (best && !best.startsWith("data:") && !isCroppedOrThumbUrl(best)) {
+              pushSlide(uncroppedSlides, {
                 url: best,
                 thumbUrl: thumb || best,
                 sourcePageUrl: img.sourcePageUrl || "",
-                title: img.title || sec.sectionTitle,
+                title: title || sec.sectionTitle,
+              });
+            } else {
+              if (title && title !== sec.sectionTitle && missingTitleHints.length < 2) {
+                missingTitleHints.push(title.replace(/\.{2,}$/, "").trim());
+              }
+              if (best && !best.startsWith("data:")) {
+                nonDataFallbacks.push({
+                  url: best,
+                  thumbUrl: thumb || best,
+                  sourcePageUrl: img.sourcePageUrl || "",
+                  title: title || sec.sectionTitle,
+                });
+              }
+            }
+          }
+
+          // Batch 1 clean multi-provider visual search per section when Google AI Mode exposed
+          // base64 data: thumbnails or cropped squares instead of direct uncropped URLs.
+          if (uncroppedSlides.length < targetCount) {
+            const sectionQuery = buildCarouselSectionQuery(sec.sectionTitle);
+            if (sectionQuery.length >= 3) {
+              const suggestion: VisualConceptSuggestion = {
+                id: `carousel-sec-${sIdx}`,
+                concept: sectionQuery,
+                relatedText: sec.summary || sectionQuery,
+                anchorHeading: sec.sectionTitle,
+                visualObjective: `Visual diagram, chart, or study figure for ${sectionQuery}`,
+                imageCategory: "CONCEPTUAL DIAGRAMS",
+                primarySearchQuery: `${sectionQuery} diagram chart`,
+                alternativeSearchQueries: [sectionQuery, ...missingTitleHints].filter(Boolean),
+                searchQueries: [
+                  `${sectionQuery} diagram chart`,
+                  sectionQuery,
+                  ...missingTitleHints,
+                ].filter((q, i, arr) => q.length >= 3 && arr.indexOf(q) === i),
+                preferredSources: ["DuckDuckGo", "Wikipedia", "Wikimedia"],
+                placementInstruction: `Under ${sec.sectionTitle}`,
+                academicRelevance: sec.summary || sectionQuery,
+                historicalAccuracyRequirements: [],
+                priority: "high",
+                caption: sec.sectionTitle,
               };
-            }),
-          );
+
+              try {
+                const rawCandidates = await findCandidatesForSuggestion(
+                  suggestion,
+                  this.callbacks.getSearchConfig(),
+                  this.callbacks.http,
+                );
+                const ranked = rankCandidatesLocally(suggestion, rawCandidates, seenKeys);
+                for (const c of ranked) {
+                  if (uncroppedSlides.length >= targetCount) break;
+                  if (!c.url || c.url.startsWith("data:") || isCroppedOrThumbUrl(c.url)) continue;
+                  pushSlide(uncroppedSlides, {
+                    url: c.url,
+                    thumbUrl: c.thumbnailUrl || c.url,
+                    sourcePageUrl: c.sourcePageUrl || "",
+                    title: (c.title || sec.sectionTitle).trim(),
+                  });
+                }
+              } catch {
+                // Keep whatever already resolved
+              }
+            }
+          }
+
+          if (uncroppedSlides.length === 0 && nonDataFallbacks.length > 0) {
+            for (const fb of nonDataFallbacks.slice(0, targetCount)) {
+              pushSlide(uncroppedSlides, fb);
+            }
+          }
+
           return {
             sectionTitle: sec.sectionTitle,
             summary: sec.summary,
-            images: resolvedImgs.filter((x): x is AiModeCarouselImageResolved => x !== null),
+            images: uncroppedSlides.slice(0, 8),
           };
-        }),
+        },
       );
 
       loading.hide();

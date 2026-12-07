@@ -12,6 +12,7 @@ import {
   matchNoteHeadingForSection,
 } from "../src/visualInserter.ts";
 import {
+  buildCarouselSectionQuery,
   buildNoteImagesAiPrompt,
   cleanExtractedAiModeText,
   cleanSelectionQuery,
@@ -421,4 +422,13 @@ test("visual integration helpers clean AI Mode text, toggle tags, and place call
   assert.equal(visualRes.insertedCount, 1);
   assert.ok(visualRes.content.includes("![UT Map|420](https://example.com/ut-map.png)"));
   assert.equal(visualRes.content.includes("> ![UT Map|420]"), false);
+
+  assert.equal(
+    buildCarouselSectionQuery("4. Part III: Judicial Independence, The Collegium & NJAC (Unit 2D)"),
+    "Judicial Independence The Collegium & NJAC",
+  );
+  assert.equal(
+    buildCarouselSectionQuery("2. Legislative Relations between Centre and States (Articles 245-255)"),
+    "Legislative Relations between Centre and States (Articles 245-255)",
+  );
 });

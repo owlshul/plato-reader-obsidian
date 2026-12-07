@@ -473,3 +473,14 @@ function nodeToMd(node) {
   return inner;
 }
 `;
+
+export function buildCarouselSectionQuery(sectionTitle: string): string {
+  const cleaned = (sectionTitle || "")
+    .replace(/^\d+\s*[.)]\s*/, "")
+    .replace(/^(?:Part\s+[IVXLC0-9]+|Unit\s+\d+[A-Za-z]?)\s*[:-]\s*/i, "")
+    .replace(/\(\s*(?:Unit|Part|Section|Module)\s+[^)]+\)/gi, "")
+    .replace(/[^\w\s&/()-]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned || sectionTitle.trim();
+}
