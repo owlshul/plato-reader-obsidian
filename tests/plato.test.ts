@@ -14,6 +14,7 @@ import {
   cleanSelectionQuery,
   extractHdImageFromHtml,
   extractOriginalUrlFromGoogleScripts,
+  isCroppedOrThumbUrl,
   toggleQueryFragment,
 } from "../src/visualQueryHelpers.ts";
 import { computePillPosition } from "../src/floatingPill.ts";
@@ -330,10 +331,18 @@ test("visual integration helpers clean AI Mode text, toggle tags, and place call
     "https://cdn.example.com/highres-diagram.png",
   );
 
-  const instaHtml = `<html><head><meta property="og:image" content="https://scontent.cdninstagram.com/v/pic_hd.jpg?stp=dst-jpg&amp;oh=123" /></head></html>`;
+  const instaHtml = `<html><head><meta property="og:image" content="https://scontent.cdninstagram.com/v/pic_crop.jpg?stp=c0.180.1080.1080a" /></head><script>{"display_url":"https://scontent.cdninstagram.com/v/full_uncropped.jpg?stp=dst-jpg\u0026oh=99"}</script></html>`;
   assert.equal(
     extractHdImageFromHtml(instaHtml, "https://www.instagram.com/p/xyz/"),
-    "https://scontent.cdninstagram.com/v/pic_hd.jpg?stp=dst-jpg&oh=123",
+    "https://scontent.cdninstagram.com/v/full_uncropped.jpg?stp=dst-jpg&oh=99",
+  );
+  assert.equal(
+    isCroppedOrThumbUrl("https://scontent.cdninstagram.com/v/pic.jpg?stp=c0.180.1080.1080a"),
+    true,
+  );
+  assert.equal(
+    isCroppedOrThumbUrl("https://cdn.example.com/diagram.png"),
+    false,
   );
 
   const note = [

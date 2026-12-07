@@ -256,13 +256,33 @@ export function extractOriginalUrlFromGoogleScripts(
   return bestUrl;
 }
 
+export function isCroppedOrThumbUrl(url: string): boolean {
+  const u = (url || "").trim();
+  if (!u || u.startsWith("data:")) return true;
+  if (/encrypted-tbn\d*\.gstatic\.com|gstatic\.com\/images|google\.com\//i.test(u)) return true;
+  if (/googleusercontent\.com\/.*(?:=[^/]*-c\b|[?&]c=)/i.test(u)) return true;
+  if (/[?&](?:crop=1|fit=crop|c=7|w=\d{2,3}&h=\d{2,3}&crop)/i.test(u)) return true;
+  // Meta / Instagram CDN cropped link previews (e.g. stp=c0.180.1080.1080a or /s640x640/)
+  if (/cdninstagram\.com|fbcdn\.net/i.test(u) && (/[?&]stp=c\d+/i.test(u) || /\/(?:s|p)\d{2,4}x\d{2,4}\//i.test(u))) {
+    return true;
+  }
+  return false;
+}
+
 export function extractHdImageFromHtml(html: string, pageUrl = ""): string | null {
   if (!html) return null;
 
-  // 1. Instagram / JSON CDN full-resolution display_url
-  const displayUrlMatch = /"display_url"\s*:\s*"(https?:[^"]+)"/i.exec(html);
-  if (displayUrlMatch?.[1]) {
-    return decodeHtmlEntitiesMinimal(displayUrlMatch[1]).trim();
+  // 1. Instagram uncropped full-resolution JSON URLs first (before square-cropped og:image)
+  const jsonPatterns = [
+    /"image_versions2"\s*:\s*\{\s*"candidates"\s*:\s*\[\s*\{\s*[^}]*?"url"\s*:\s*"(https?:[^"]+)"/i,
+    /"display_url"\s*:\s*"(https?:[^"]+)"/i,
+    /"original_image"\s*:\s*\{\s*"url"\s*:\s*"(https?:[^"]+)"/i,
+  ];
+  for (const rx of jsonPatterns) {
+    const m = rx.exec(html);
+    if (m?.[1]) {
+      return decodeHtmlEntitiesMinimal(m[1]).trim();
+    }
   }
 
   // 2. Standard OpenGraph / Twitter card image meta tags

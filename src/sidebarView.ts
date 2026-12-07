@@ -10,6 +10,7 @@ import {
   cleanSelectionQuery,
   extractHdImageFromHtml,
   hasQueryFragment,
+  isCroppedOrThumbUrl,
   toggleQueryFragment,
 } from "./visualQueryHelpers";
 import { QuickTagEditorModal, parseAiModeTagLines } from "./visualReviewModal";
@@ -1208,12 +1209,10 @@ export class PlatoSidebarView extends ItemView {
   }): Promise<string> {
     const raw = (payload.imageUrl || "").trim();
     const thumb = (payload.thumbUrl || "").trim();
-    const isLowResOrGoogleThumb = (u: string) =>
-      !u || u.startsWith("data:") || /encrypted-tbn\d*\.gstatic\.com/i.test(u);
 
-    // Try upgrading from source page (e.g. Instagram display_url or og:image) when Google only gave a thumb or Instagram URL
+    // Only fetch source page when Google didn't already give us a clean, uncropped HD URL
     const srcPage = (payload.sourcePageUrl || "").trim();
-    if (srcPage && /^https?:\/\//i.test(srcPage) && (isLowResOrGoogleThumb(raw) || /instagram\.com/i.test(srcPage))) {
+    if (srcPage && /^https?:\/\//i.test(srcPage) && isCroppedOrThumbUrl(raw)) {
       try {
         const res = await Promise.race([
           this.callbacks.http({
@@ -1228,12 +1227,15 @@ export class PlatoSidebarView extends ItemView {
         ]);
         if (res.status >= 200 && res.status < 400 && res.text) {
           const scraped = extractHdImageFromHtml(res.text, srcPage);
-          if (scraped && !isLowResOrGoogleThumb(scraped)) {
+          if (scraped && !isCroppedOrThumbUrl(scraped)) {
+            return scraped;
+          }
+          if (scraped && /encrypted-tbn\d*\.gstatic\.com|^data:/i.test(raw)) {
             return scraped;
           }
         }
       } catch {
-        // Fall through to best Google image candidate
+        // Fall through to best Google candidate
       }
     }
 
@@ -1275,8 +1277,13 @@ export class PlatoSidebarView extends ItemView {
         let activeImg = null;
         let hideTimer = null;
 
-        function isBadGoogleUrl(u) {
-          return !u || u.startsWith("data:") || /encrypted-tbn\\d*\\.gstatic\\.com|gstatic\\.com\\/images|google\\.com\\//i.test(u);
+        function isBadOrCroppedUrl(u) {
+          if (!u || u.startsWith("data:")) return true;
+          if (/encrypted-tbn\\d*\\.gstatic\\.com|gstatic\\.com\\/images|google\\.com\\//i.test(u)) return true;
+          if (/googleusercontent\\.com\\/.*(?:=[^/]*-c\\b|[?&]c=)/i.test(u)) return true;
+          if (/[?&](?:crop=1|fit=crop|c=7)/i.test(u)) return true;
+          if (/cdninstagram\\.com|fbcdn\\.net/i.test(u) && (/[?&]stp=c\\d+/i.test(u) || /\\/(?:s|p)\\d{2,4}x\\d{2,4}\\//i.test(u))) return true;
+          return false;
         }
 
         function resolveBestFromSrcset(img) {
@@ -1287,7 +1294,7 @@ export class PlatoSidebarView extends ItemView {
           let bestW = -1;
           for (const p of parts) {
             const [url, desc] = p.split(/\\s+/);
-            if (!url || isBadGoogleUrl(url)) continue;
+            if (!url || isBadOrCroppedUrl(url)) continue;
             const w = desc && desc.endsWith("w") ? parseInt(desc, 10) : 0;
             if (w >= bestW) { bestW = w; bestUrl = url; }
           }
@@ -1307,7 +1314,7 @@ export class PlatoSidebarView extends ItemView {
             let bestArea = 0;
             for (const m of matches) {
               const cand = m[1].replace(/\\\\u0026/gi, "&").replace(/\\\\\\//g, "/");
-              if (isBadGoogleUrl(cand)) continue;
+              if (isBadOrCroppedUrl(cand)) continue;
               const area = (parseInt(m[2], 10) || 0) * (parseInt(m[3], 10) || 0);
               if (area > bestArea) { bestArea = area; bestUrl = cand; }
             }
@@ -1318,15 +1325,11 @@ export class PlatoSidebarView extends ItemView {
 
         function resolveImgHdInfo(img) {
           const thumbUrl = img.currentSrc || img.src || "";
-          let imageUrl = "";
+          let imgurlFromLink = "";
           let sourcePageUrl = "";
+          let tbnidFromLink = "";
 
-          // 1. Check srcset or non-thumbnail src directly
-          const fromSrcset = resolveBestFromSrcset(img);
-          if (fromSrcset) imageUrl = fromSrcset;
-          else if (!isBadGoogleUrl(thumbUrl)) imageUrl = thumbUrl;
-
-          // 2. Check container / dialog / Google Images viewer links
+          // 1. Check container / dialog / Google Images viewer links FIRST (exact original imgurl & tbnid)
           const viewerScope =
             img.closest('[role="dialog"], [jsname="CGzTbd"], #Sva75c, #islsp, c-wiz, li, article, figure') ||
             img.parentElement;
@@ -1339,7 +1342,9 @@ export class PlatoSidebarView extends ItemView {
               try {
                 const parsed = new URL(href);
                 const imgurlParam = parsed.searchParams.get("imgurl");
-                if (imgurlParam && !imageUrl) imageUrl = imgurlParam;
+                if (imgurlParam && !imgurlFromLink) imgurlFromLink = imgurlParam;
+                const tbnParam = parsed.searchParams.get("tbnid");
+                if (tbnParam && !tbnidFromLink) tbnidFromLink = tbnParam;
                 const imgrefParam = parsed.searchParams.get("imgrefurl");
                 if (imgrefParam && !sourcePageUrl) sourcePageUrl = imgrefParam;
                 if (parsed.pathname === "/url" && !sourcePageUrl) {
@@ -1353,32 +1358,46 @@ export class PlatoSidebarView extends ItemView {
                 sourcePageUrl = href;
               }
             }
+          }
 
-            if (!imageUrl) {
-              const sibImgs = Array.from(viewerScope.querySelectorAll("img"));
-              for (const s of sibImgs) {
-                const su = s.currentSrc || s.src || "";
-                if (!isBadGoogleUrl(su)) { imageUrl = su; break; }
-              }
+          // 2. Check Google embedded script map via tbnid (always stores uncropped full original URL)
+          const hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));
+          const docEl = img.closest("[data-docid], [data-tbnid]");
+          const tbnid =
+            tbnidFromLink ||
+            hashParams.get("imgrc") ||
+            (docEl && (docEl.getAttribute("data-docid") || docEl.getAttribute("data-tbnid"))) ||
+            "";
+          const scriptOriginalUrl = tbnid ? resolveFromScriptsByTbnid(tbnid) : "";
+
+          // 3. Check viewer sibling <img> (e.g. loaded high-res sFlh5c) & srcset
+          let viewerImgUrl = "";
+          if (viewerScope) {
+            const sibImgs = Array.from(viewerScope.querySelectorAll("img"));
+            let bestNat = 0;
+            for (const s of sibImgs) {
+              const su = s.currentSrc || s.src || "";
+              if (isBadOrCroppedUrl(su)) continue;
+              const area = (s.naturalWidth || 0) * (s.naturalHeight || 0);
+              if (area >= bestNat) { bestNat = area; viewerImgUrl = su; }
             }
           }
 
-          // 3. Extract original URL via Google tbnid inside page scripts
-          if (!imageUrl) {
-            const hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));
-            const docEl = img.closest("[data-docid], [data-tbnid]");
-            const tbnid =
-              hashParams.get("imgrc") ||
-              (docEl && (docEl.getAttribute("data-docid") || docEl.getAttribute("data-tbnid"))) ||
-              "";
-            if (tbnid) {
-              const fromScript = resolveFromScriptsByTbnid(tbnid);
-              if (fromScript) imageUrl = fromScript;
-            }
-          }
+          const fromSrcset = resolveBestFromSrcset(img);
+          const uncroppedSelf = !isBadOrCroppedUrl(thumbUrl) ? thumbUrl : "";
+
+          // Prefer true original uncropped URLs BEFORE any preview thumbnail
+          const imageUrl =
+            (imgurlFromLink && !isBadOrCroppedUrl(imgurlFromLink) ? imgurlFromLink : "") ||
+            scriptOriginalUrl ||
+            viewerImgUrl ||
+            fromSrcset ||
+            uncroppedSelf ||
+            imgurlFromLink ||
+            thumbUrl;
 
           return {
-            imageUrl: imageUrl || thumbUrl,
+            imageUrl,
             thumbUrl,
             sourcePageUrl,
             title: (img.getAttribute("alt") || "").trim(),
