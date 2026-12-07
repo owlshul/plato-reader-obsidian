@@ -1992,6 +1992,33 @@
   margin-top: 8px;
 }
 
+@media print {
+  .vni-gallery-arrow,
+  .vni-gallery-controls,
+  .vni-gallery-delete-btn,
+  .vni-gallery-resize-handle,
+  .vni-gallery-size-badge {
+    display: none !important;
+  }
+
+  .vni-gallery-card,
+  .vni-gallery-stage {
+    height: auto !important;
+    max-width: 100% !important;
+    overflow: visible !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  .vni-gallery-img {
+    max-height: 520px !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+
 
 
 
