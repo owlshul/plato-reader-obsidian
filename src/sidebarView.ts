@@ -1,6 +1,6 @@
 import { Component, ItemView, MarkdownRenderer, Notice, Platform, WorkspaceLeaf } from "obsidian";
 import { AIProvider, PlatoReaderSettings, SidebarEntry, SidebarSession } from "./types";
-import { findCandidatesForSuggestion, rankCandidatesLocally } from "./visualImageSearch";
+import { findCandidatesForSuggestion, rankCandidatesLocally, searchDuckDuckGoImages } from "./visualImageSearch";
 import {
   WEBVIEW_NODE_TO_MD_SOURCE,
   buildGoogleAiModeUrl,
@@ -104,18 +104,51 @@ function resolveFromScriptsByTbnid(token) {
   return "";
 }
 
+function resolveFromScriptsByTitle(titleHint) {
+  const cleanHint = (titleHint || "").replace(/\.{2,}$/, "").trim().slice(0, 36);
+  if (cleanHint.length < 8) return "";
+  const scripts = document.querySelectorAll("script");
+  for (const sc of scripts) {
+    const txt = sc.textContent || "";
+    const tIdx = txt.indexOf(cleanHint);
+    if (tIdx < 0) continue;
+    const slice = txt.slice(Math.max(0, tIdx - 2200), tIdx + 800);
+    const matches = Array.from(slice.matchAll(/\\["(https?:\\/\\/[^"\\\\]+(?:\\\\.[^"\\\\]+)*)",\\s*(\\d{2,5}),\\s*(\\d{2,5})\\]/g));
+    let bestUrl = "";
+    let bestArea = 0;
+    for (const m of matches) {
+      const cand = m[1].replace(/\\\\u0026/gi, "&").replace(/\\\\\\//g, "/");
+      if (isBadOrCroppedUrl(cand)) continue;
+      const area = (parseInt(m[2], 10) || 0) * (parseInt(m[3], 10) || 0);
+      if (area > bestArea) { bestArea = area; bestUrl = cand; }
+    }
+    if (bestUrl) return bestUrl;
+  }
+  return "";
+}
+
 function resolveImgHdInfo(img) {
   const thumbUrl = img.currentSrc || img.src || "";
+  const dataAttrUrl =
+    img.getAttribute("data-src") ||
+    img.getAttribute("data-iurl") ||
+    img.getAttribute("data-ou") ||
+    "";
+  const altTitle = (img.getAttribute("alt") || "").trim();
   const onGoogle = /google\\./i.test(location.hostname);
   const fromSrcset = resolveBestFromSrcset(img);
-  const uncroppedSelf = !isBadOrCroppedUrl(thumbUrl) ? thumbUrl : "";
+  const uncroppedSelf = !isBadOrCroppedUrl(dataAttrUrl)
+    ? dataAttrUrl
+    : !isBadOrCroppedUrl(thumbUrl)
+      ? thumbUrl
+      : "";
 
   if (!onGoogle) {
     return {
       imageUrl: fromSrcset || uncroppedSelf || thumbUrl,
       thumbUrl,
       sourcePageUrl: location.href,
-      title: (img.getAttribute("alt") || "").trim(),
+      title: altTitle,
     };
   }
 
@@ -128,6 +161,12 @@ function resolveImgHdInfo(img) {
     img.parentElement;
 
   if (viewerScope) {
+    const attrScopeUrl =
+      viewerScope.getAttribute("data-iurl") ||
+      viewerScope.getAttribute("data-ou") ||
+      "";
+    if (attrScopeUrl && !isBadOrCroppedUrl(attrScopeUrl)) imgurlFromLink = attrScopeUrl;
+
     const links = viewerScope.tagName === "A"
       ? [viewerScope]
       : Array.from(viewerScope.querySelectorAll("a[href]"));
@@ -167,6 +206,9 @@ function resolveImgHdInfo(img) {
   if (!scriptOriginalUrl && tbnFromThumbMatch && tbnFromThumbMatch[1] !== tbnid) {
     scriptOriginalUrl = resolveFromScriptsByTbnid(tbnFromThumbMatch[1]);
   }
+  if (!scriptOriginalUrl && altTitle) {
+    scriptOriginalUrl = resolveFromScriptsByTitle(altTitle);
+  }
 
   let viewerImgUrl = "";
   if (viewerScope) {
@@ -193,7 +235,7 @@ function resolveImgHdInfo(img) {
     imageUrl,
     thumbUrl,
     sourcePageUrl,
-    title: (img.getAttribute("alt") || "").trim(),
+    title: altTitle,
   };
 }
 `;
@@ -301,10 +343,10 @@ function extractCarouselSectionsFromRoot(root) {
     const resolvedImgs = [];
     for (const img of imgs) {
       const info = resolveImgHdInfo(img);
-      const key = (info.imageUrl || info.thumbUrl || "").split("?")[0];
+      const key = (info.imageUrl || info.thumbUrl || "").slice(0, 120);
       if (!key || seenImgKeys.has(key)) continue;
       seenImgKeys.add(key);
-      resolvedImgs.push(info);
+      resolvedImgs.push({ ...info, _imgEl: img });
     }
     if (resolvedImgs.length === 0) continue;
 
@@ -315,7 +357,6 @@ function extractCarouselSectionsFromRoot(root) {
     });
   }
 
-  // Merge consecutive sections sharing the same sectionTitle
   const merged = [];
   for (const sec of rawSections) {
     const prev = merged[merged.length - 1];
@@ -330,6 +371,72 @@ function extractCarouselSectionsFromRoot(root) {
     }
   }
   return merged;
+}
+
+async function extractCarouselSectionsWithProbe(root) {
+  const sections = extractCarouselSectionsFromRoot(root);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  let probeCount = 0;
+
+  for (const sec of sections) {
+    for (const item of sec.images) {
+      if (probeCount >= 12) break;
+      if (!isBadOrCroppedUrl(item.imageUrl)) continue;
+      const imgEl = item._imgEl;
+      if (!imgEl) continue;
+      const clickTarget = imgEl.closest('a, [role="button"], [jsaction]') || imgEl;
+      if (!clickTarget || typeof clickTarget.click !== "function") continue;
+      probeCount++;
+      try {
+        clickTarget.click();
+        await sleep(300);
+        const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [jsname="CGzTbd"], #Sva75c'));
+        const panel = dialogs[dialogs.length - 1] || document.body;
+        const candImgs = Array.from(panel.querySelectorAll("img"));
+        let bestUrl = "";
+        let bestArea = 0;
+        for (const ci of candImgs) {
+          const r = ci.getBoundingClientRect();
+          if (r.width < 120 || r.height < 100) continue;
+          const u = ci.currentSrc || ci.src || "";
+          if (isBadOrCroppedUrl(u)) continue;
+          const area = (ci.naturalWidth || r.width) * (ci.naturalHeight || r.height);
+          if (area >= bestArea) { bestArea = area; bestUrl = u; }
+        }
+        const links = Array.from(panel.querySelectorAll("a[href]"));
+        let visitHref = "";
+        for (const a of links) {
+          const h = a.href || "";
+          try {
+            const p = new URL(h);
+            const iu = p.searchParams.get("imgurl");
+            if (iu && !isBadOrCroppedUrl(iu) && !bestUrl) bestUrl = iu;
+            if (p.pathname === "/url" && !visitHref) {
+              const u = p.searchParams.get("url") || p.searchParams.get("q");
+              if (u && !/google\\.|gstatic\\./i.test(u)) visitHref = u;
+            }
+          } catch {}
+          if (/^https?:\\/\\//i.test(h) && !/google\\.|gstatic\\./i.test(h) && !visitHref) visitHref = h;
+        }
+        if (bestUrl) item.imageUrl = bestUrl;
+        if (visitHref && !item.sourcePageUrl) item.sourcePageUrl = visitHref;
+
+        const closeBtn = panel.querySelector('button[aria-label*="Close" i], [role="button"][aria-label*="Close" i], button[aria-label*="Back" i]');
+        if (closeBtn && typeof closeBtn.click === "function") {
+          closeBtn.click();
+        } else {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+        }
+        await sleep(120);
+      } catch {}
+    }
+  }
+
+  return sections.map((sec) => ({
+    sectionTitle: sec.sectionTitle,
+    summary: sec.summary,
+    images: sec.images.map(({ _imgEl, ...rest }) => rest),
+  }));
 }
 `;
 
@@ -1589,10 +1696,33 @@ export class PlatoSidebarView extends ItemView {
         rawSections.map(async (sec) => {
           const resolvedImgs = await Promise.all(
             sec.images.slice(0, 8).map(async (img) => {
-              const best = await this.resolveBestHdImageUrl(img);
+              let best = await this.resolveBestHdImageUrl(img);
+              let thumb = img.thumbUrl && !img.thumbUrl.startsWith("data:") ? img.thumbUrl : "";
+
+              // Never embed raw data:image base64 thumbnails; resolve real HTTP image via title search instead
+              if (!best || best.startsWith("data:")) {
+                const lookupQuery = (img.title || sec.sectionTitle || "").replace(/\.{2,}$/, "").trim();
+                if (lookupQuery.length >= 6) {
+                  try {
+                    const ddg = await searchDuckDuckGoImages(lookupQuery, this.callbacks.http);
+                    const picked = ddg.find((c) => c.url && !isCroppedOrThumbUrl(c.url)) ?? ddg[0];
+                    if (picked?.url) {
+                      best = picked.url;
+                      thumb = picked.thumbnailUrl || picked.url;
+                    }
+                  } catch {
+                    // Ignore lookup timeout
+                  }
+                }
+              }
+
+              if (!best || best.startsWith("data:")) {
+                return null;
+              }
+
               return {
-                url: best || img.imageUrl || img.thumbUrl,
-                thumbUrl: img.thumbUrl || best || img.imageUrl,
+                url: best,
+                thumbUrl: thumb || best,
                 sourcePageUrl: img.sourcePageUrl || "",
                 title: img.title || sec.sectionTitle,
               };
@@ -1601,7 +1731,7 @@ export class PlatoSidebarView extends ItemView {
           return {
             sectionTitle: sec.sectionTitle,
             summary: sec.summary,
-            images: resolvedImgs.filter((x) => Boolean(x.url)),
+            images: resolvedImgs.filter((x): x is AiModeCarouselImageResolved => x !== null),
           };
         }),
       );
@@ -1620,7 +1750,7 @@ export class PlatoSidebarView extends ItemView {
   private async extractAiModeCarouselsFromWebview(): Promise<RawCarouselSection[]> {
     if (!this.webviewEl?.executeJavaScript) return [];
     try {
-      const script = `(() => {
+      const script = `(async () => {
         ${WEBVIEW_IMAGE_RESOLVER_SOURCE}
         ${WEBVIEW_CAROUSEL_EXTRACTOR_SOURCE}
         const root =
@@ -1628,7 +1758,7 @@ export class PlatoSidebarView extends ItemView {
           document.querySelector('[role="main"]') ||
           document.querySelector('#search') ||
           document.body;
-        return extractCarouselSectionsFromRoot(root);
+        return await extractCarouselSectionsWithProbe(root);
       })()`;
       const result = await this.webviewEl.executeJavaScript<RawCarouselSection[]>(script, false);
       return Array.isArray(result) ? result : [];
@@ -1849,11 +1979,12 @@ export class PlatoSidebarView extends ItemView {
               carBtn.style.cssText =
                 "margin-left:6px;padding:3px 10px;border-radius:999px;border:1px solid rgba(138,180,248,0.55);background:rgba(138,180,248,0.2);color:inherit;font-size:12px;font-weight:600;line-height:1.4;cursor:pointer;display:inline-flex;align-items:center;vertical-align:middle;";
 
-              carBtn.addEventListener("click", (e) => {
+              carBtn.addEventListener("click", async (e) => {
                 e.preventDefault();
                 e.stopPropagation();
+                carBtn.textContent = "Resolving...";
                 const tr = findTurnRoot(bar, matchSel);
-                const sections = extractCarouselSectionsFromRoot(tr);
+                const sections = await extractCarouselSectionsWithProbe(tr);
                 console.log("__VNI_IMPORT_CAROUSELS__:" + JSON.stringify(sections));
                 carBtn.textContent = "✓ Opened";
                 window.setTimeout(() => {

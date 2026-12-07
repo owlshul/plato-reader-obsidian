@@ -224,13 +224,24 @@ export function decodeHtmlEntitiesMinimal(str: string): string {
 export function extractOriginalUrlFromGoogleScripts(
   scriptsText: string,
   tbnid?: string,
+  titleHint?: string,
 ): string | null {
   if (!scriptsText) return null;
   let searchSlice = scriptsText;
   if (tbnid && tbnid.trim()) {
     const idx = scriptsText.indexOf(tbnid.trim());
-    if (idx < 0) return null;
-    searchSlice = scriptsText.slice(idx, idx + 1800);
+    if (idx < 0) {
+      if (!titleHint) return null;
+    } else {
+      searchSlice = scriptsText.slice(Math.max(0, idx - 600), idx + 1800);
+    }
+  }
+  if (searchSlice === scriptsText && titleHint) {
+    const cleanHint = titleHint.replace(/\.{2,}$/, "").trim().slice(0, 36);
+    if (cleanHint.length < 8) return null;
+    const tIdx = scriptsText.indexOf(cleanHint);
+    if (tIdx < 0) return null;
+    searchSlice = scriptsText.slice(Math.max(0, tIdx - 2200), tIdx + 800);
   }
 
   // Google AF_initDataCallback image entries look like ["https://example.com/pic.jpg",height,width]
@@ -244,7 +255,7 @@ export function extractOriginalUrlFromGoogleScripts(
     const candidate = decodeHtmlEntitiesMinimal(m[1]).trim();
     const h = Number.parseInt(m[2], 10) || 0;
     const w = Number.parseInt(m[3], 10) || 0;
-    if (/encrypted-tbn\d*\.gstatic\.com|gstatic\.com\/images|google\.com\//i.test(candidate)) {
+    if (isCroppedOrThumbUrl(candidate)) {
       continue;
     }
     const area = w * h;

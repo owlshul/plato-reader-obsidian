@@ -334,6 +334,15 @@ test("visual integration helpers clean AI Mode text, toggle tags, and place call
     extractOriginalUrlFromGoogleScripts(fakeScript, "tbn12345"),
     "https://cdn.example.com/highres-diagram.png",
   );
+  const titleMatchedScript = `["https://cdn.example.com/parliamentary-committees-hd.webp",1400,1900],"Infographic on Parliamentary Committees in India | Legacy IAS"`;
+  assert.equal(
+    extractOriginalUrlFromGoogleScripts(
+      titleMatchedScript,
+      undefined,
+      "Infographic on Parliamentary Committees in India | Legacy IAS ...",
+    ),
+    "https://cdn.example.com/parliamentary-committees-hd.webp",
+  );
 
   const instaHtml = `<html><head><meta property="og:image" content="https://scontent.cdninstagram.com/v/pic_crop.jpg?stp=c0.180.1080.1080a" /></head><script>{"display_url":"https://scontent.cdninstagram.com/v/full_uncropped.jpg?stp=dst-jpg\u0026oh=99"}</script></html>`;
   assert.equal(

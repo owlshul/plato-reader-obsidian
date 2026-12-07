@@ -176,16 +176,11 @@ export function renderVisualGalleryBlock(
   // Prevent CodeMirror Live Preview from collapsing the widget while interacting/dragging
   card.addEventListener("mousedown", (e) => {
     const target = e.target as HTMLElement | null;
-    if (
-      target?.closest(
-        "button, input, a, .vni-gallery-edge-handle, .vni-gallery-resize-handle",
-      )
-    ) {
+    if (target?.closest("button, input, a, .vni-gallery-resize-handle")) {
       e.stopPropagation();
     }
   });
 
-  let sizeSlider: HTMLInputElement | null = null;
   const stage = card.createDiv({ cls: "vni-gallery-stage" });
   const applyStageSize = (w: number) => {
     const clamped = Math.round(Math.max(220, Math.min(960, w)));
@@ -193,9 +188,6 @@ export function renderVisualGalleryBlock(
     stage.style.width = `${clamped}px`;
     stage.style.maxWidth = "100%";
     stage.style.height = `${Math.round(clamped * 0.62)}px`;
-    if (sizeSlider) {
-      sizeSlider.value = String(clamped);
-    }
   };
   applyStageSize(currentWidth);
 
@@ -217,67 +209,59 @@ export function renderVisualGalleryBlock(
   const imgWrap = stage.createDiv({ cls: "vni-gallery-img-wrap" });
 
   const sizeBadge = stage.createDiv({ cls: "vni-gallery-size-badge" });
-  const edgeHandle = stage.createDiv({
-    cls: "vni-gallery-edge-handle",
-    attr: { title: "Drag to resize slideshow", "aria-label": "Resize slideshow" },
-  });
   const cornerHandle = stage.createDiv({
     cls: "vni-gallery-resize-handle",
-    attr: { title: "Drag to resize slideshow", "aria-label": "Resize slideshow" },
+    attr: { title: "Drag corner to resize", "aria-label": "Resize slideshow" },
   });
 
-  const attachResizeBehavior = (handleEl: HTMLElement) => {
-    handleEl.addEventListener("pointerdown", (e: PointerEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
+  cornerHandle.addEventListener("pointerdown", (e: PointerEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
 
-      const startX = e.clientX;
-      const startY = e.clientY;
-      const startW = stage.getBoundingClientRect().width || currentWidth;
-      const maxAvail = Math.max(320, Math.min(960, card.clientWidth || 960));
-      let moved = false;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startW = stage.getBoundingClientRect().width || currentWidth;
+    const maxAvail = Math.max(320, Math.min(960, card.clientWidth || 960));
+    let moved = false;
 
-      stage.addClass("is-resizing");
-      sizeBadge.setText(`${Math.round(startW)} px`);
-      try {
-        handleEl.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore if unsupported
+    stage.addClass("is-resizing");
+    sizeBadge.setText(`${Math.round(startW)} px`);
+    try {
+      cornerHandle.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore if unsupported
+    }
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      const deltaX = dx * 2;
+      const deltaY = dy / 0.62;
+      const delta = Math.abs(deltaX) >= Math.abs(deltaY) ? deltaX : deltaY;
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
+      const nextW = Math.max(220, Math.min(maxAvail, Math.round(startW + delta)));
+      applyStageSize(nextW);
+      sizeBadge.setText(`${nextW} px`);
+    };
+
+    const finish = async () => {
+      cornerHandle.removeEventListener("pointermove", onMove);
+      cornerHandle.removeEventListener("pointerup", finish);
+      cornerHandle.removeEventListener("pointercancel", finish);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      stage.removeClass("is-resizing");
+      if (moved) {
+        await persistWidth(currentWidth);
       }
+    };
 
-      const onMove = (ev: PointerEvent) => {
-        const dx = ev.clientX - startX;
-        const dy = ev.clientY - startY;
-        const deltaX = dx * 2; // centered element expands symmetrically
-        const deltaY = dy / 0.62;
-        const delta = Math.abs(deltaX) >= Math.abs(deltaY) ? deltaX : deltaY;
-        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
-        const nextW = Math.max(220, Math.min(maxAvail, Math.round(startW + delta)));
-        applyStageSize(nextW);
-        sizeBadge.setText(`${nextW} px`);
-      };
-
-      const finish = async () => {
-        handleEl.removeEventListener("pointermove", onMove);
-        handleEl.removeEventListener("pointerup", finish);
-        handleEl.removeEventListener("pointercancel", finish);
-        window.removeEventListener("pointermove", onMove);
-        window.removeEventListener("pointerup", finish);
-        stage.removeClass("is-resizing");
-        if (moved) {
-          await persistWidth(currentWidth);
-        }
-      };
-
-      handleEl.addEventListener("pointermove", onMove);
-      handleEl.addEventListener("pointerup", finish);
-      handleEl.addEventListener("pointercancel", finish);
-      window.addEventListener("pointermove", onMove);
-      window.addEventListener("pointerup", finish);
-    });
-  };
-  attachResizeBehavior(edgeHandle);
-  attachResizeBehavior(cornerHandle);
+    cornerHandle.addEventListener("pointermove", onMove);
+    cornerHandle.addEventListener("pointerup", finish);
+    cornerHandle.addEventListener("pointercancel", finish);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+  });
 
   let prevOverlayBtn: HTMLButtonElement | null = null;
   let nextOverlayBtn: HTMLButtonElement | null = null;
@@ -296,44 +280,10 @@ export function renderVisualGalleryBlock(
 
   const controls = card.createDiv({ cls: "vni-gallery-controls" });
   const navGroup = controls.createDiv({ cls: "vni-gallery-nav" });
-  const prevBtn = navGroup.createEl("button", {
-    text: "‹",
-    cls: "vni-gallery-btn",
-    attr: { "aria-label": "Previous slide", type: "button" },
-  });
   const counterEl = navGroup.createEl("span", { cls: "vni-gallery-counter" });
   const dotsWrap = navGroup.createDiv({ cls: "vni-gallery-dots" });
-  const nextBtn = navGroup.createEl("button", {
-    text: "›",
-    cls: "vni-gallery-btn",
-    attr: { "aria-label": "Next slide", type: "button" },
-  });
 
   const actionGroup = controls.createDiv({ cls: "vni-gallery-actions" });
-  const sizeWrap = actionGroup.createDiv({ cls: "vni-gallery-size-control" });
-  sizeSlider = sizeWrap.createEl("input", {
-    cls: "vni-gallery-size-slider",
-    attr: {
-      type: "range",
-      min: "240",
-      max: "860",
-      step: "10",
-      value: String(currentWidth),
-      title: "Drag to resize slideshow",
-      "aria-label": "Slideshow width",
-    },
-  });
-  sizeSlider.addEventListener("input", () => {
-    const val = Number(sizeSlider?.value || currentWidth);
-    stage.addClass("is-resizing");
-    applyStageSize(val);
-    sizeBadge.setText(`${val} px`);
-  });
-  sizeSlider.addEventListener("change", async () => {
-    stage.removeClass("is-resizing");
-    await persistWidth(currentWidth);
-  });
-
   const saveDefaultBtn = actionGroup.createEl("button", {
     text: "Set Cover",
     cls: "vni-gallery-action-btn",
@@ -348,8 +298,6 @@ export function renderVisualGalleryBlock(
   const captionBox = card.createDiv({ cls: "vni-gallery-caption" });
 
   if (total <= 1) {
-    prevBtn.style.display = "none";
-    nextBtn.style.display = "none";
     dotsWrap.style.display = "none";
   }
 
@@ -440,8 +388,6 @@ export function renderVisualGalleryBlock(
     renderSlide();
   };
 
-  prevBtn.addEventListener("click", () => step(-1));
-  nextBtn.addEventListener("click", () => step(1));
   prevOverlayBtn?.addEventListener("click", () => step(-1));
   nextOverlayBtn?.addEventListener("click", () => step(1));
 
