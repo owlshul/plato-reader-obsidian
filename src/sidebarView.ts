@@ -9,6 +9,7 @@ import {
   cleanExtractedAiModeText,
   cleanSelectionQuery,
   extractHdImageFromHtml,
+  extractInstagramEmbedUrl,
   hasQueryFragment,
   isCroppedOrThumbUrl,
   toggleQueryFragment,
@@ -1213,29 +1214,30 @@ export class PlatoSidebarView extends ItemView {
     // Only fetch source page when Google didn't already give us a clean, uncropped HD URL
     const srcPage = (payload.sourcePageUrl || "").trim();
     if (srcPage && /^https?:\/\//i.test(srcPage) && isCroppedOrThumbUrl(raw)) {
-      try {
-        const res = await Promise.race([
-          this.callbacks.http({
-            url: srcPage,
-            method: "GET",
-            headers: {
-              "User-Agent":
-                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-            },
-          }),
-          new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error("timeout")), 3500)),
-        ]);
-        if (res.status >= 200 && res.status < 400 && res.text) {
-          const scraped = extractHdImageFromHtml(res.text, srcPage);
-          if (scraped && !isCroppedOrThumbUrl(scraped)) {
-            return scraped;
+      const instaEmbed = extractInstagramEmbedUrl(srcPage);
+      const urlsToTry = instaEmbed ? [instaEmbed, srcPage] : [srcPage];
+      for (const candidatePage of urlsToTry) {
+        try {
+          const res = await Promise.race([
+            this.callbacks.http({
+              url: candidatePage,
+              method: "GET",
+              headers: {
+                "User-Agent":
+                  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+              },
+            }),
+            new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error("timeout")), 3500)),
+          ]);
+          if (res.status >= 200 && res.status < 400 && res.text) {
+            const scraped = extractHdImageFromHtml(res.text, candidatePage);
+            if (scraped && !isCroppedOrThumbUrl(scraped)) {
+              return scraped;
+            }
           }
-          if (scraped && /encrypted-tbn\d*\.gstatic\.com|^data:/i.test(raw)) {
-            return scraped;
-          }
+        } catch {
+          // Try next URL
         }
-      } catch {
-        // Fall through to best Google candidate
       }
     }
 
@@ -1325,6 +1327,20 @@ export class PlatoSidebarView extends ItemView {
 
         function resolveImgHdInfo(img) {
           const thumbUrl = img.currentSrc || img.src || "";
+          const onGoogle = /google\\./i.test(location.hostname);
+          const fromSrcset = resolveBestFromSrcset(img);
+          const uncroppedSelf = !isBadOrCroppedUrl(thumbUrl) ? thumbUrl : "";
+
+          // On external sites (e.g. Instagram post opened directly), use THIS image's own srcset / full src directly
+          if (!onGoogle) {
+            return {
+              imageUrl: fromSrcset || uncroppedSelf || thumbUrl,
+              thumbUrl,
+              sourcePageUrl: location.href,
+              title: (img.getAttribute("alt") || "").trim(),
+            };
+          }
+
           let imgurlFromLink = "";
           let sourcePageUrl = "";
           let tbnidFromLink = "";
@@ -1382,9 +1398,6 @@ export class PlatoSidebarView extends ItemView {
               if (area >= bestNat) { bestNat = area; viewerImgUrl = su; }
             }
           }
-
-          const fromSrcset = resolveBestFromSrcset(img);
-          const uncroppedSelf = !isBadOrCroppedUrl(thumbUrl) ? thumbUrl : "";
 
           // Prefer true original uncropped URLs BEFORE any preview thumbnail
           const imageUrl =

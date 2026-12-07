@@ -269,23 +269,73 @@ export function isCroppedOrThumbUrl(url: string): boolean {
   return false;
 }
 
+export function extractInstagramEmbedUrl(pageUrl: string): string | null {
+  const m = /instagram\.com\/(?:[^/?#]+\/)?(?:p|reel|tv)\/([A-Za-z0-9_-]+)/i.exec(pageUrl || "");
+  if (!m?.[1]) return null;
+  return `https://www.instagram.com/p/${m[1]}/embed/captioned/`;
+}
+
+function pickBestFromSrcsetString(srcset: string): string | null {
+  if (!srcset) return null;
+  const parts = srcset
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  let bestUrl: string | null = null;
+  let bestW = -1;
+  for (const part of parts) {
+    const [rawUrl, desc] = part.split(/\s+/);
+    if (!rawUrl) continue;
+    const decoded = decodeHtmlEntitiesMinimal(rawUrl).trim();
+    if (isCroppedOrThumbUrl(decoded)) continue;
+    const w = desc && desc.endsWith("w") ? Number.parseInt(desc, 10) || 0 : 0;
+    if (w >= bestW) {
+      bestW = w;
+      bestUrl = decoded;
+    }
+  }
+  return bestUrl;
+}
+
 export function extractHdImageFromHtml(html: string, pageUrl = ""): string | null {
   if (!html) return null;
 
-  // 1. Instagram uncropped full-resolution JSON URLs first (before square-cropped og:image)
-  const jsonPatterns = [
-    /"image_versions2"\s*:\s*\{\s*"candidates"\s*:\s*\[\s*\{\s*[^}]*?"url"\s*:\s*"(https?:[^"]+)"/i,
-    /"display_url"\s*:\s*"(https?:[^"]+)"/i,
-    /"original_image"\s*:\s*\{\s*"url"\s*:\s*"(https?:[^"]+)"/i,
-  ];
-  for (const rx of jsonPatterns) {
-    const m = rx.exec(html);
-    if (m?.[1]) {
-      return decodeHtmlEntitiesMinimal(m[1]).trim();
+  // 1. Instagram /embed/ EmbeddedMediaImage (highest uncropped fidelity in embed HTML)
+  const embedImgMatches = Array.from(
+    html.matchAll(/<img[^>]*class=["'][^"']*EmbeddedMediaImage[^"']*["'][^>]*>/gi),
+  );
+  for (const tagMatch of embedImgMatches) {
+    const tag = tagMatch[0];
+    const srcsetMatch = /\bsrcset=["']([^"']+)["']/i.exec(tag);
+    if (srcsetMatch?.[1]) {
+      const best = pickBestFromSrcsetString(srcsetMatch[1]);
+      if (best) return best;
+    }
+    const srcMatch = /\bsrc=["']([^"']+)["']/i.exec(tag);
+    if (srcMatch?.[1]) {
+      const candidate = decodeHtmlEntitiesMinimal(srcMatch[1]).trim();
+      if (/^https?:\/\//i.test(candidate) && !isCroppedOrThumbUrl(candidate)) {
+        return candidate;
+      }
     }
   }
 
-  // 2. Standard OpenGraph / Twitter card image meta tags
+  // 2. Instagram uncropped full-resolution JSON URLs (before cropped og:image)
+  const jsonPatterns = [
+    /"image_versions2"\s*:\s*\{\s*"candidates"\s*:\s*\[\s*\{\s*[^}]*?"url"\s*:\s*"(https?:[^"]+)"/gi,
+    /"display_url"\s*:\s*"(https?:[^"]+)"/gi,
+    /"original_image"\s*:\s*\{\s*"url"\s*:\s*"(https?:[^"]+)"/gi,
+  ];
+  for (const rx of jsonPatterns) {
+    for (const m of html.matchAll(rx)) {
+      if (!m?.[1]) continue;
+      const cand = decodeHtmlEntitiesMinimal(m[1]).trim();
+      if (!isCroppedOrThumbUrl(cand)) return cand;
+    }
+  }
+
+  // 3. Standard OpenGraph / Twitter card image meta tags (only uncropped first, else cropped fallback)
+  let fallbackMeta: string | null = null;
   const metaPatterns = [
     /<meta[^>]+(?:property|name)=["'](?:og:image:secure_url|og:image|twitter:image:src|twitter:image)["'][^>]+content=["']([^"']+)["']/i,
     /<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:image:secure_url|og:image|twitter:image:src|twitter:image)["']/i,
@@ -293,20 +343,23 @@ export function extractHdImageFromHtml(html: string, pageUrl = ""): string | nul
   for (const rx of metaPatterns) {
     const m = rx.exec(html);
     if (m?.[1]) {
-      const raw = decodeHtmlEntitiesMinimal(m[1]).trim();
-      if (/^https?:\/\//i.test(raw)) return raw;
-      if (raw.startsWith("//")) return `https:${raw}`;
-      if (raw.startsWith("/") && pageUrl) {
+      let raw = decodeHtmlEntitiesMinimal(m[1]).trim();
+      if (raw.startsWith("//")) raw = `https:${raw}`;
+      else if (raw.startsWith("/") && pageUrl) {
         try {
-          return new URL(raw, pageUrl).toString();
+          raw = new URL(raw, pageUrl).toString();
         } catch {
-          return raw;
+          // keep raw
         }
+      }
+      if (/^https?:\/\//i.test(raw)) {
+        if (!isCroppedOrThumbUrl(raw)) return raw;
+        if (!fallbackMeta) fallbackMeta = raw;
       }
     }
   }
 
-  return null;
+  return fallbackMeta;
 }
 
 export function buildGoogleImagesUrl(query: string): string {

@@ -13,6 +13,7 @@ import {
   cleanExtractedAiModeText,
   cleanSelectionQuery,
   extractHdImageFromHtml,
+  extractInstagramEmbedUrl,
   extractOriginalUrlFromGoogleScripts,
   isCroppedOrThumbUrl,
   toggleQueryFragment,
@@ -343,6 +344,15 @@ test("visual integration helpers clean AI Mode text, toggle tags, and place call
   assert.equal(
     isCroppedOrThumbUrl("https://cdn.example.com/diagram.png"),
     false,
+  );
+  assert.equal(
+    extractInstagramEmbedUrl("https://www.instagram.com/upscprep/p/C8xYzAb1234/"),
+    "https://www.instagram.com/p/C8xYzAb1234/embed/captioned/",
+  );
+  const embedHtml = `<img class="EmbeddedMediaImage" src="https://scontent.cdninstagram.com/v/crop.jpg?stp=c0.180.1080.1080a" srcset="https://scontent.cdninstagram.com/v/full_1080.jpg?stp=dst-jpg_e35_tt6 1080w, https://scontent.cdninstagram.com/v/crop_640.jpg?stp=c264.0.792.792a_dst-jpg_e35_s640x640_tt6 640w">`;
+  assert.equal(
+    extractHdImageFromHtml(embedHtml, "https://www.instagram.com/p/C8xYzAb1234/embed/captioned/"),
+    "https://scontent.cdninstagram.com/v/full_1080.jpg?stp=dst-jpg_e35_tt6",
   );
 
   const note = [
