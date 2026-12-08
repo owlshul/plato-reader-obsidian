@@ -29,7 +29,7 @@ import {
   syncLegacyFieldsFromChain,
 } from "./types";
 import { analyzeNoteForVisuals } from "./visualConceptExtractor";
-import { renderVisualGalleryBlock } from "./visualGallery";
+import { renderVisualGalleryBlock, attachNativeImageFallback } from "./visualGallery";
 import { findCandidatesForSuggestion, rankCandidatesLocally } from "./visualImageSearch";
 import {
   inferExtensionFromUrlOrMime,
@@ -280,6 +280,16 @@ export default class PlatoReaderPlugin extends Plugin {
 
     this.registerMarkdownCodeBlockProcessor("visual-gallery", (source, el, ctx) => {
       renderVisualGalleryBlock(this.app, source, el, ctx, this.settings.visualImageWidthPx);
+    });
+
+    this.registerMarkdownPostProcessor((el) => {
+      const imgs = Array.from(el.querySelectorAll("img"));
+      for (const img of imgs) {
+        if (img.classList.contains("vni-gallery-img")) continue;
+        const src = img.getAttribute("src") || "";
+        if (!/^https?:\/\//i.test(src)) continue;
+        attachNativeImageFallback(img, src);
+      }
     });
 
     this.pill = new FloatingExplainPill((action: PillAction) => {
@@ -573,9 +583,48 @@ export default class PlatoReaderPlugin extends Plugin {
     if (activeMd?.file) {
       this.lastMarkdownFile = activeMd.file;
     }
+
+    this.syncDesktopPrintStyles();
+    this.registerEvent(
+      this.app.workspace.on("css-change", () => {
+        this.syncDesktopPrintStyles();
+      }),
+    );
+  }
+
+  private syncDesktopPrintStyles(): void {
+    const id = "plato-readr-desktop-print";
+    const existing = document.getElementById(id);
+    const activeTheme = (this.app as unknown as { customCss?: { theme?: string } }).customCss?.theme;
+    if (!Platform.isDesktopApp || activeTheme !== "Readr Sepia") {
+      existing?.remove();
+      return;
+    }
+    if (existing) return;
+    const styleEl = document.createElement("style");
+    styleEl.id = id;
+    styleEl.textContent = `
+@media print {
+  @page {
+    margin: 0 !important;
+    background-color: #f1eadb !important;
+  }
+  html, body, body.theme-light, body.theme-dark, body.print, .print {
+    background-color: #f1eadb !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    min-height: 100% !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+}`;
+    document.head.appendChild(styleEl);
   }
 
   onunload(): void {
+    document.getElementById("plato-readr-desktop-print")?.remove();
     this.clearPillTimer();
     this.pill?.destroy();
     this.popover?.destroy();

@@ -1,6 +1,168 @@
-import { Modal, Notice, TFile, type App, type MarkdownPostProcessorContext } from "obsidian";
+import { Modal, Notice, TFile, requestUrl, type App, type MarkdownPostProcessorContext } from "obsidian";
 import { formatSingleImageQuote } from "./visualInserter";
 import type { GallerySlide, VisualGalleryData } from "./visualTypes";
+
+const NATIVE_IMAGE_BLOB_CACHE = new Map<string, string>();
+const NATIVE_IMAGE_PENDING = new Map<string, Promise<string | null>>();
+const MAX_BLOB_CACHE = 80;
+
+function inferMimeFromUrl(url: string, headerType?: string): string {
+  const ct = (headerType || "").split(";")[0].trim().toLowerCase();
+  if (ct.startsWith("image/")) return ct;
+  if (/\.png(?:$|\?)/i.test(url)) return "image/png";
+  if (/\.webp(?:$|\?)/i.test(url)) return "image/webp";
+  if (/\.gif(?:$|\?)/i.test(url)) return "image/gif";
+  if (/\.svg(?:$|\?)/i.test(url)) return "image/svg+xml";
+  return "image/jpeg";
+}
+
+function looksLikeHtmlOrJson(buf: ArrayBuffer, headerType?: string): boolean {
+  const ct = (headerType || "").toLowerCase();
+  if (/text\/html|application\/json|application\/xml|text\/plain/.test(ct)) return true;
+  const bytes = new Uint8Array(buf.slice(0, Math.min(32, buf.byteLength)));
+  const head = Array.from(bytes, (b) => String.fromCharCode(b))
+    .join("")
+    .trimStart()
+    .toLowerCase();
+  return head.startsWith("<html") || head.startsWith("<!doc") || head.startsWith("<script") || head.startsWith("{");
+}
+
+async function fetchNativeImageObjectUrl(url: string, sourcePageUrl?: string): Promise<string | null> {
+  const cleanUrl = (url || "").trim();
+  if (!/^https?:\/\//i.test(cleanUrl)) return null;
+
+  const cached = NATIVE_IMAGE_BLOB_CACHE.get(cleanUrl);
+  if (cached) return cached;
+
+  const inflight = NATIVE_IMAGE_PENDING.get(cleanUrl);
+  if (inflight) return inflight;
+
+  const task = (async (): Promise<string | null> => {
+    try {
+      let referer = "";
+      if (sourcePageUrl && /^https?:\/\//i.test(sourcePageUrl)) {
+        referer = sourcePageUrl;
+      } else {
+        try {
+          referer = `${new URL(cleanUrl).origin}/`;
+        } catch {
+          referer = "";
+        }
+      }
+
+      const reqPromise = requestUrl({
+        url: cleanUrl,
+        method: "GET",
+        headers: {
+          Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+          "User-Agent":
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+          ...(referer ? { Referer: referer } : {}),
+        },
+        throw: false,
+      });
+
+      const res = await Promise.race([
+        reqPromise,
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 12000)),
+      ]);
+      if (!res || res.status < 200 || res.status >= 300 || !res.arrayBuffer || res.arrayBuffer.byteLength < 64) {
+        return null;
+      }
+      const headerType = res.headers?.["content-type"] || res.headers?.["Content-Type"] || "";
+      if (looksLikeHtmlOrJson(res.arrayBuffer, headerType)) {
+        return null;
+      }
+
+      const blob = new Blob([res.arrayBuffer], { type: inferMimeFromUrl(cleanUrl, headerType) });
+      const blobUrl = URL.createObjectURL(blob);
+      if (NATIVE_IMAGE_BLOB_CACHE.size >= MAX_BLOB_CACHE) {
+        const oldestKey = NATIVE_IMAGE_BLOB_CACHE.keys().next().value;
+        if (oldestKey) {
+          NATIVE_IMAGE_BLOB_CACHE.delete(oldestKey);
+        }
+      }
+      NATIVE_IMAGE_BLOB_CACHE.set(cleanUrl, blobUrl);
+      return blobUrl;
+    } catch {
+      return null;
+    } finally {
+      NATIVE_IMAGE_PENDING.delete(cleanUrl);
+    }
+  })();
+
+  NATIVE_IMAGE_PENDING.set(cleanUrl, task);
+  return task;
+}
+
+export function attachNativeImageFallback(
+  imgEl: HTMLImageElement,
+  primaryUrl: string,
+  opts?: {
+    thumbnailUrl?: string;
+    sourcePageUrl?: string;
+    onAllFailed?: () => void;
+  },
+): void {
+  if (imgEl.dataset.platoImgHandled === "1") return;
+  imgEl.dataset.platoImgHandled = "1";
+  imgEl.setAttribute("referrerpolicy", "no-referrer");
+  imgEl.setAttribute("loading", "eager");
+
+  let stage: "primary" | "primary-blob" | "thumb" | "thumb-blob" | "done" = "primary";
+
+  const cachedPrimary = NATIVE_IMAGE_BLOB_CACHE.get(primaryUrl);
+  if (cachedPrimary) {
+    stage = "primary-blob";
+    imgEl.src = cachedPrimary;
+  }
+
+  const handleFailure = async () => {
+    if (!imgEl.isConnected) return;
+
+    if (stage === "primary") {
+      stage = "primary-blob";
+      const blobUrl = await fetchNativeImageObjectUrl(primaryUrl, opts?.sourcePageUrl);
+      if (blobUrl && imgEl.isConnected) {
+        imgEl.src = blobUrl;
+        return;
+      }
+    }
+
+    const thumb = opts?.thumbnailUrl?.trim();
+    if (stage === "primary-blob" && thumb && thumb !== primaryUrl) {
+      stage = "thumb";
+      const cachedThumb = NATIVE_IMAGE_BLOB_CACHE.get(thumb);
+      if (cachedThumb) {
+        stage = "thumb-blob";
+        imgEl.src = cachedThumb;
+        return;
+      }
+      imgEl.src = thumb;
+      return;
+    }
+
+    if (stage === "thumb" && thumb) {
+      stage = "thumb-blob";
+      const thumbBlob = await fetchNativeImageObjectUrl(thumb, opts?.sourcePageUrl);
+      if (thumbBlob && imgEl.isConnected) {
+        imgEl.src = thumbBlob;
+        return;
+      }
+    }
+
+    stage = "done";
+    opts?.onAllFailed?.();
+  };
+
+  imgEl.addEventListener("error", () => {
+    void handleFailure();
+  });
+
+  if (imgEl.complete && imgEl.naturalWidth === 0 && /^https?:\/\//i.test(primaryUrl)) {
+    void handleFailure();
+  }
+}
 
 class ImageZoomModal extends Modal {
   private readonly slides: GallerySlide[];
@@ -53,14 +215,20 @@ class ImageZoomModal extends Modal {
     closeBtn.addEventListener("click", () => this.close());
 
     const imgStage = wrap.createDiv({ cls: "vni-zoom-stage" });
+    const resolvedMain = resolveSlideSrc(this.app, slide.url);
+    const resolvedThumb = slide.thumbnailUrl ? resolveSlideSrc(this.app, slide.thumbnailUrl) : undefined;
     const img = imgStage.createEl("img", {
       cls: "vni-zoom-img",
-      attr: { src: resolveSlideSrc(this.app, slide.url), alt: slide.title || this.concept },
+      attr: {
+        src: resolvedMain,
+        alt: slide.title || this.concept,
+        referrerpolicy: "no-referrer",
+        loading: "eager",
+      },
     });
-    img.addEventListener("error", () => {
-      if (slide.thumbnailUrl && img.src !== slide.thumbnailUrl) {
-        img.src = resolveSlideSrc(this.app, slide.thumbnailUrl);
-      }
+    attachNativeImageFallback(img, resolvedMain, {
+      thumbnailUrl: resolvedThumb,
+      sourcePageUrl: slide.sourcePageUrl,
     });
 
     if (this.slides.length > 1) {
@@ -333,13 +501,16 @@ export function renderVisualGalleryBlock(
     const slide = gallery.slides[currentIdx];
     imgWrap.empty();
 
+    const resolvedMain = resolveSlideSrc(app, slide.url);
+    const resolvedThumb = slide.thumbnailUrl ? resolveSlideSrc(app, slide.thumbnailUrl) : undefined;
     const img = imgWrap.createEl("img", {
       cls: "vni-gallery-img",
       attr: {
-        src: resolveSlideSrc(app, slide.url),
+        src: resolvedMain,
         alt: slide.title || gallery.concept,
         title: "Click to zoom",
-        loading: "lazy",
+        referrerpolicy: "no-referrer",
+        loading: "eager",
       },
     });
     img.addEventListener("click", () => {
@@ -349,18 +520,16 @@ export function renderVisualGalleryBlock(
       }).open();
     });
 
-    let triedThumb = false;
-    img.addEventListener("error", () => {
-      if (!triedThumb && slide.thumbnailUrl && slide.thumbnailUrl !== slide.url) {
-        triedThumb = true;
-        img.src = resolveSlideSrc(app, slide.thumbnailUrl);
-        return;
-      }
-      img.remove();
-      const broken = imgWrap.createDiv({ cls: "vni-gallery-broken" });
-      broken.setText(
-        "Image couldn't load directly — use Next › or Open site ↗."
-      );
+    attachNativeImageFallback(img, resolvedMain, {
+      thumbnailUrl: resolvedThumb,
+      sourcePageUrl: slide.sourcePageUrl,
+      onAllFailed: () => {
+        img.remove();
+        const broken = imgWrap.createDiv({ cls: "vni-gallery-broken" });
+        broken.setText(
+          "Image couldn't load directly — use Next › or Open site ↗."
+        );
+      },
     });
 
     counterEl.setText(`${currentIdx + 1} / ${total}`);

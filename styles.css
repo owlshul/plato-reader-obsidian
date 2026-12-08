@@ -1992,6 +1992,12 @@
   margin-top: 8px;
 }
 
+@media screen and (max-width: 600px) {
+  .vni-gallery-stage {
+    max-height: 68vw;
+  }
+}
+
 @media print {
   .vni-gallery-arrow,
   .vni-gallery-controls,
@@ -2002,7 +2008,6 @@
   }
 
   .block-language-visual-gallery,
-  .cm-embed-block:has(.vni-gallery-card),
   .vni-gallery-card,
   .vni-gallery-stage,
   .vni-gallery-img-wrap {
