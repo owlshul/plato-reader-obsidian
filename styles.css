@@ -2001,21 +2001,41 @@
     display: none !important;
   }
 
+  .block-language-visual-gallery,
+  .cm-embed-block:has(.vni-gallery-card),
   .vni-gallery-card,
-  .vni-gallery-stage {
-    height: auto !important;
+  .vni-gallery-stage,
+  .vni-gallery-img-wrap {
+    display: block !important;
+    width: 100% !important;
     max-width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
     overflow: visible !important;
-    break-inside: avoid;
-    page-break-inside: avoid;
+    margin: 0.4em auto !important;
+    padding: 0 !important;
+    break-inside: auto !important;
+    page-break-inside: auto !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
 
   .vni-gallery-img {
-    max-height: 520px !important;
+    display: block !important;
+    margin: 4px auto !important;
+    max-width: 100% !important;
+    max-height: 360px !important;
+    width: auto !important;
+    height: auto !important;
+    object-fit: contain !important;
     break-inside: avoid;
     page-break-inside: avoid;
+  }
+
+  .vni-gallery-caption {
+    margin-top: 6px !important;
+    break-inside: auto !important;
+    page-break-inside: auto !important;
   }
 }
 
