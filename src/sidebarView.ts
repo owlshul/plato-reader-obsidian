@@ -1019,18 +1019,29 @@ export class PlatoSidebarView extends ItemView {
     nvHeader.createSpan({ text: "Auto-illustrate", cls: "plato-tray-label" });
     this.noteVisualsStatusEl = nvHeader.createSpan({ cls: "plato-nv-status" });
     const drawerBtns = nvHeader.createDiv({ cls: "plato-nv-actions" });
+    const aiFindVisualsBtn = drawerBtns.createEl("button", {
+      text: "Find Visuals",
+      cls: "plato-footer-btn is-accent",
+      attr: {
+        type: "button",
+        title: "Send your entire note to Google AI Mode to find helpful diagrams, charts & visuals",
+      },
+    });
     const scanTopicsBtn = drawerBtns.createEl("button", {
-      text: "Find Topics",
+      text: "Topics",
       cls: "plato-footer-btn",
       attr: { type: "button", title: "Extract key visual moments from the active note" },
     });
     const fullScanBtn = drawerBtns.createEl("button", {
-      text: "Review & Insert",
+      text: "Review",
       cls: "plato-footer-btn",
       attr: { type: "button", title: "Scan full note & open visual review picker" },
     });
     this.noteVisualsBodyEl = this.noteVisualsDrawerEl.createDiv({ cls: "plato-nv-body" });
 
+    aiFindVisualsBtn.addEventListener("click", () => {
+      void this.triggerFindVisualsForNote(aiFindVisualsBtn);
+    });
     scanTopicsBtn.addEventListener("click", async () => {
       await this.scanNoteVisualTopics();
     });
@@ -1518,23 +1529,8 @@ export class PlatoSidebarView extends ItemView {
           title: "Send your entire note to Google AI Mode to find helpful diagrams, charts & visuals",
         },
       });
-      noteImagesBtn.addEventListener("click", async () => {
-        noteImagesBtn.disabled = true;
-        try {
-          const active = await this.callbacks.getActiveNoteContent();
-          if (!active || !active.content.trim()) {
-            new Notice("Open a Markdown note first to find images for it.");
-            return;
-          }
-          const maxNoteChars = Platform.isDesktopApp ? 9500 : 1950;
-          const prompt = buildNoteImagesAiPrompt(active.title, active.content, maxNoteChars);
-          new Notice(`Asking Google AI Mode for visuals matching "${active.title}"...`);
-          this.understandEngine = "google";
-          this.switchPrimaryMode("ai-mode");
-          this.submitPromptToGoogleAiMode(prompt);
-        } finally {
-          noteImagesBtn.disabled = false;
-        }
+      noteImagesBtn.addEventListener("click", () => {
+        void this.triggerFindVisualsForNote(noteImagesBtn);
       });
 
       const promptTags = settings.visualAiModePromptTags ?? [];
@@ -2630,11 +2626,45 @@ export class PlatoSidebarView extends ItemView {
           : "Highlight text or search below for diagrams, or click Auto-illustrate.",
     });
 
+    if (this.mode === "images") {
+      const emptyAction = box.createEl("button", {
+        text: "Find Visuals for Note",
+        cls: "plato-chip-btn is-note-images-chip",
+        attr: {
+          type: "button",
+          title: "Ask Google AI Mode to find section diagrams & charts for the active note",
+        },
+      });
+      emptyAction.style.marginTop = "10px";
+      emptyAction.addEventListener("click", () => {
+        void this.triggerFindVisualsForNote(emptyAction);
+      });
+    }
+
     this.gridPaneEl.empty();
     this.gridPaneEl.createDiv({
       cls: "plato-sidebar-empty-desc",
       text: "Search below or click Auto-illustrate to find Wikimedia and web diagrams.",
     });
+  }
+
+  private async triggerFindVisualsForNote(btn?: HTMLButtonElement): Promise<void> {
+    if (btn) btn.disabled = true;
+    try {
+      const active = await this.callbacks.getActiveNoteContent();
+      if (!active || !active.content.trim()) {
+        new Notice("Open a Markdown note first to find images for it.");
+        return;
+      }
+      const maxNoteChars = Platform.isDesktopApp ? 9500 : 1950;
+      const prompt = buildNoteImagesAiPrompt(active.title, active.content, maxNoteChars);
+      new Notice(`Asking Google AI Mode for visuals matching "${active.title}"...`);
+      this.understandEngine = "google";
+      this.switchPrimaryMode("ai-mode");
+      this.submitPromptToGoogleAiMode(prompt);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   // ─── Understand Submit & Thread ───
