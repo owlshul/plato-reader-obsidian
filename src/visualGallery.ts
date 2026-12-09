@@ -1,5 +1,6 @@
 import { Modal, Notice, TFile, requestUrl, type App, type MarkdownPostProcessorContext } from "obsidian";
-import { formatSingleImageQuote } from "./visualInserter";
+import { formatSingleImageQuote, mergeSlideIntoAdjacentImageOrGallery } from "./visualInserter";
+import { extractDroppedImageCandidates } from "./visualQueryHelpers";
 import type { GallerySlide, VisualGalleryData } from "./visualTypes";
 
 const NATIVE_IMAGE_BLOB_CACHE = new Map<string, string>();
@@ -261,6 +262,145 @@ function resolveSlideSrc(app: App, rawUrl: string): string {
   return trimmed;
 }
 
+function sanitizeAttachmentExt(fileName: string, mime?: string): string {
+  const m = /\.([a-zA-Z0-9]+)$/.exec(fileName);
+  if (m?.[1] && /^(png|jpe?g|webp|gif|svg|avif|bmp)$/i.test(m[1])) {
+    return m[1].toLowerCase();
+  }
+  if (mime?.includes("png")) return "png";
+  if (mime?.includes("webp")) return "webp";
+  if (mime?.includes("gif")) return "gif";
+  if (mime?.includes("svg")) return "svg";
+  return "jpg";
+}
+
+async function saveBinaryToVaultAttachment(
+  app: App,
+  sourcePath: string,
+  buffer: ArrayBuffer,
+  rawName: string,
+  mime?: string,
+): Promise<string> {
+  const ext = sanitizeAttachmentExt(rawName, mime);
+  const baseRaw = rawName.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  const fileName = `${baseRaw || `image-${Date.now()}`}.${ext}`;
+  const fileManager = app.fileManager as unknown as {
+    getAvailablePathForAttachment?: (filename: string, sourcePath?: string) => Promise<string>;
+  };
+  let targetPath = "";
+  if (typeof fileManager.getAvailablePathForAttachment === "function") {
+    targetPath = await fileManager.getAvailablePathForAttachment(fileName, sourcePath);
+  }
+  if (!targetPath) {
+    targetPath = fileName;
+  }
+  const dir = targetPath.includes("/") ? targetPath.slice(0, targetPath.lastIndexOf("/")) : "";
+  if (dir && !app.vault.getAbstractFileByPath(dir)) {
+    await app.vault.createFolder(dir).catch(() => undefined);
+  }
+  await app.vault.createBinary(targetPath, buffer);
+  return targetPath;
+}
+
+export function hasImageInDataTransfer(dt: DataTransfer | null, allowPlainText = false): boolean {
+  if (!dt) return false;
+  if (dt.files && dt.files.length > 0) {
+    for (const f of Array.from(dt.files)) {
+      if (f.type.startsWith("image/") || /\.(?:png|jpe?g|webp|gif|svg|avif|bmp)$/i.test(f.name)) {
+        return true;
+      }
+    }
+  }
+  if (dt.items && dt.items.length > 0) {
+    for (const item of Array.from(dt.items)) {
+      if (item.kind === "file" && (!item.type || item.type.startsWith("image/"))) {
+        return true;
+      }
+    }
+  }
+  const types = Array.from(dt.types || []);
+  if (types.includes("text/html") || types.includes("text/uri-list")) return true;
+  if (allowPlainText && types.includes("text/plain")) return true;
+  return false;
+}
+
+export async function resolveDroppedSlidesFromDataTransfer(
+  app: App,
+  sourcePath: string,
+  dt: DataTransfer | null,
+  allowAnyHttpUrl: boolean,
+): Promise<GallerySlide[]> {
+  if (!dt) return [];
+
+  const html = dt.getData("text/html") || "";
+  const uriList = dt.getData("text/uri-list") || "";
+  const plainText = dt.getData("text/plain") || "";
+  const extracted = extractDroppedImageCandidates({
+    html,
+    uriList,
+    plainText,
+    allowAnyHttpUrl,
+  });
+
+  const slides: GallerySlide[] = [];
+  const seen = new Set<string>();
+  const addSlide = (s: GallerySlide) => {
+    const k = s.url.trim().toLowerCase();
+    if (!k || seen.has(k)) return;
+    seen.add(k);
+    slides.push(s);
+  };
+
+  for (const cand of extracted) {
+    if (cand.url.startsWith("data:image/")) {
+      const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/i.exec(cand.url);
+      if (m?.[2]) {
+        try {
+          const binStr = atob(m[2]);
+          const bytes = new Uint8Array(binStr.length);
+          for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+          const savedPath = await saveBinaryToVaultAttachment(
+            app,
+            sourcePath,
+            bytes.buffer,
+            cand.title || "dropped-image",
+            m[1],
+          );
+          addSlide({ url: savedPath, ...(cand.title ? { title: cand.title } : {}) });
+        } catch {
+          // Ignore malformed data URL
+        }
+      }
+      continue;
+    }
+
+    addSlide({
+      url: cand.url,
+      ...(cand.sourcePageUrl ? { sourcePageUrl: cand.sourcePageUrl } : {}),
+      ...(cand.title ? { title: cand.title } : {}),
+    });
+  }
+
+  // Handle dragged local image files (from Finder / desktop / Files app)
+  if (slides.length === 0 && dt.files && dt.files.length > 0) {
+    for (const file of Array.from(dt.files)) {
+      if (!file.type.startsWith("image/") && !/\.(?:png|jpe?g|webp|gif|svg|avif|bmp)$/i.test(file.name)) {
+        continue;
+      }
+      try {
+        const buf = await file.arrayBuffer();
+        const savedPath = await saveBinaryToVaultAttachment(app, sourcePath, buf, file.name, file.type);
+        const title = file.name.replace(/\.[^.]+$/, "").trim();
+        addSlide({ url: savedPath, ...(title ? { title } : {}) });
+      } catch {
+        // Skip unreadable dropped file
+      }
+    }
+  }
+
+  return slides;
+}
+
 function replaceCodeBlockLines(
   app: App,
   el: HTMLElement,
@@ -359,6 +499,59 @@ export function renderVisualGalleryBlock(
   card.addEventListener("pointerdown", stopCmLeak);
 
   const stage = card.createDiv({ cls: "vni-gallery-stage" });
+
+  stage.createDiv({ cls: "vni-gallery-drop-hint", text: "Drop to add slide" });
+
+  card.addEventListener("dragenter", (e: DragEvent) => {
+    if (!hasImageInDataTransfer(e.dataTransfer, true)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    stage.addClass("is-drop-target");
+  });
+
+  card.addEventListener("dragover", (e: DragEvent) => {
+    if (!hasImageInDataTransfer(e.dataTransfer, true)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    stage.addClass("is-drop-target");
+  });
+
+  card.addEventListener("dragleave", (e: DragEvent) => {
+    const related = e.relatedTarget as Node | null;
+    if (related && card.contains(related)) return;
+    stage.removeClass("is-drop-target");
+  });
+
+  card.addEventListener("drop", async (e: DragEvent) => {
+    if (!hasImageInDataTransfer(e.dataTransfer, true)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    stage.removeClass("is-drop-target");
+
+    const droppedSlides = await resolveDroppedSlidesFromDataTransfer(
+      app,
+      ctx.sourcePath,
+      e.dataTransfer,
+      true,
+    );
+    if (droppedSlides.length === 0) return;
+
+    let nextTotal = gallery.slides.length;
+    const ok = await replaceCodeBlockLines(app, el, ctx, (blockLines) => {
+      const merged = mergeSlideIntoAdjacentImageOrGallery(
+        blockLines.join("\n"),
+        0,
+        droppedSlides,
+      );
+      if (!merged.merged) return null;
+      nextTotal = merged.totalSlides ?? nextTotal;
+      return merged.content.split(/\r?\n/);
+    });
+    if (ok) {
+      new Notice(`Added slide to "${gallery.concept}" (${nextTotal} slides).`);
+    }
+  });
 
   const deleteBtn = stage.createEl("button", {
     cls: "vni-gallery-delete-btn",
@@ -508,9 +701,10 @@ export function renderVisualGalleryBlock(
       attr: {
         src: resolvedMain,
         alt: slide.title || gallery.concept,
-        title: "Click to zoom",
+        title: "Click to zoom · Drag any image here to add slide",
         referrerpolicy: "no-referrer",
         loading: "eager",
+        draggable: "false",
       },
     });
     img.addEventListener("click", () => {

@@ -484,3 +484,134 @@ export function buildCarouselSectionQuery(sectionTitle: string): string {
     .trim();
   return cleaned || sectionTitle.trim();
 }
+
+export interface DroppedImageCandidate {
+  url: string;
+  sourcePageUrl?: string;
+  title?: string;
+}
+
+function unwrapGoogleImageRedirect(rawUrl: string): { imgUrl?: string; sourcePageUrl?: string } {
+  try {
+    const parsed = new URL(rawUrl);
+    if (/google\./i.test(parsed.hostname)) {
+      const imgurl = parsed.searchParams.get("imgurl");
+      const imgref = parsed.searchParams.get("imgrefurl");
+      if (imgurl && /^https?:\/\//i.test(imgurl)) {
+        return { imgUrl: imgurl, sourcePageUrl: imgref && /^https?:\/\//i.test(imgref) ? imgref : undefined };
+      }
+      if (parsed.pathname === "/url") {
+        const unwrapped = parsed.searchParams.get("url") || parsed.searchParams.get("q");
+        if (unwrapped && /^https?:\/\//i.test(unwrapped)) {
+          return { sourcePageUrl: unwrapped };
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed URLs
+  }
+  return {};
+}
+
+function isLikelyImageUrl(url: string): boolean {
+  const clean = url.trim();
+  if (!/^https?:\/\//i.test(clean) && !clean.startsWith("data:image/")) return false;
+  if (clean.startsWith("data:image/")) return true;
+  if (/\.(?:png|jpe?g|webp|gif|svg|avif|bmp)(?:$|[?#])/i.test(clean)) return true;
+  if (/(?:googleusercontent\.com|fbcdn\.net|cdninstagram\.com|upload\.wikimedia\.org|images\.unsplash\.com|pbs\.twimg\.com|i\.imgur\.com|bing\.com\/th\?id=|wp-content\/uploads)/i.test(clean)) {
+    return true;
+  }
+  return false;
+}
+
+export function extractDroppedImageCandidates(input: {
+  html?: string;
+  uriList?: string;
+  plainText?: string;
+  allowAnyHttpUrl?: boolean;
+}): DroppedImageCandidate[] {
+  const results: DroppedImageCandidate[] = [];
+  const seen = new Set<string>();
+
+  const push = (cand: DroppedImageCandidate) => {
+    const cleanUrl = (cand.url || "").trim();
+    if (!cleanUrl || seen.has(cleanUrl)) return;
+    if (/favicon|gstatic\.com\/images\/branding|\/pixel\./i.test(cleanUrl)) return;
+    seen.add(cleanUrl);
+    results.push({ ...cand, url: cleanUrl });
+  };
+
+  const html = (input.html || "").trim();
+  if (html) {
+    let pageHref: string | undefined;
+    const aMatch = /<a\b[^>]+href=["']([^"']+)["']/i.exec(html);
+    if (aMatch?.[1]) {
+      const rawHref = decodeHtmlEntitiesMinimal(aMatch[1]).trim();
+      const unwrapped = unwrapGoogleImageRedirect(rawHref);
+      if (unwrapped.imgUrl) {
+        pageHref = unwrapped.sourcePageUrl;
+        push({ url: unwrapped.imgUrl, sourcePageUrl: pageHref });
+      } else if (/^https?:\/\//i.test(rawHref) && !/google\./i.test(rawHref)) {
+        pageHref = rawHref;
+      }
+    }
+
+    const imgTagRx = /<img\b([^>]*)>/gi;
+    for (const m of html.matchAll(imgTagRx)) {
+      const attrs = m[1] || "";
+      const readAttr = (name: string): string => {
+        const rx = new RegExp(`\\b${name}=["']([^"']+)["']`, "i");
+        const found = rx.exec(attrs);
+        return found?.[1] ? decodeHtmlEntitiesMinimal(found[1]).trim() : "";
+      };
+      const rawSrc = readAttr("data-iurl") || readAttr("data-src") || readAttr("src");
+      const alt = readAttr("alt").replace(/\s+/g, " ").trim();
+      if (!rawSrc) continue;
+      if (/^https?:\/\//i.test(rawSrc) || rawSrc.startsWith("data:image/")) {
+        // Prefer unwrapped non-data URL when both google redirect & data thumb appear in HTML
+        if (rawSrc.startsWith("data:image/") && results.some((r) => /^https?:\/\//i.test(r.url))) {
+          continue;
+        }
+        push({
+          url: rawSrc,
+          ...(pageHref ? { sourcePageUrl: pageHref } : {}),
+          ...(alt ? { title: alt } : {}),
+        });
+      }
+    }
+  }
+
+  const rawTextLines = `${input.uriList || ""}\n${input.plainText || ""}`
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith("#"));
+
+  for (const line of rawTextLines) {
+    const mdImg = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/.exec(line);
+    if (mdImg) {
+      const alt = (mdImg[1] || "").split("|")[0].trim();
+      push({ url: mdImg[2].trim(), ...(alt ? { title: alt } : {}) });
+      continue;
+    }
+
+    const wikiImg = /^!\[\[([^|\]]+)(?:\|([^\]]+))?\]\]$/.exec(line);
+    if (wikiImg && /\.(?:png|jpe?g|webp|gif|svg|avif|bmp)$/i.test(wikiImg[1].trim())) {
+      push({ url: wikiImg[1].trim() });
+      continue;
+    }
+
+    if (/^https?:\/\//i.test(line) && !/\s/.test(line)) {
+      const unwrapped = unwrapGoogleImageRedirect(line);
+      if (unwrapped.imgUrl) {
+        push({ url: unwrapped.imgUrl, sourcePageUrl: unwrapped.sourcePageUrl });
+        continue;
+      }
+      if (/google\.[^/]+\/search\b/i.test(line)) continue;
+      if (input.allowAnyHttpUrl || isLikelyImageUrl(line)) {
+        push({ url: line });
+      }
+    }
+  }
+
+  return results;
+}

@@ -17,6 +17,7 @@ export interface VisualInsertOperation {
   includeCaptions: boolean;
   sourcePageUrl?: string;
   includeSourceLinks?: boolean;
+  mergeAdjacent?: boolean;
 }
 
 function normalizeForMatch(text: string): string {
@@ -88,6 +89,7 @@ export function formatSingleImageQuote(op: {
   includeCaptions: boolean;
   sourcePageUrl?: string;
   includeSourceLinks?: boolean;
+  mergeAdjacent?: boolean;
 }): string[] {
   const width = Math.max(150, op.widthPx);
   let embed = "";
@@ -450,6 +452,36 @@ export function insertVisualsIntoMarkdown(
       continue;
     }
 
+    if (op.mergeAdjacent && !op.gallerySlides) {
+      const newUrl = (op.imageUrl?.trim() || op.vaultImagePath?.trim() || "");
+      if (newUrl && !fullTextLower.includes(newUrl.toLowerCase())) {
+        const lineIndex = findInsertionLineIndex(lines, masked, op);
+        const mergedRes = mergeSlideIntoAdjacentImageOrGallery(
+          lines.join("\n"),
+          lineIndex,
+          [
+            {
+              url: newUrl,
+              ...(op.sourcePageUrl ? { sourcePageUrl: op.sourcePageUrl } : {}),
+              ...(op.caption || op.concept ? { title: op.caption || op.concept } : {}),
+            },
+          ],
+          {
+            defaultConcept: op.concept,
+            defaultWidthPx: op.widthPx,
+          },
+        );
+        if (mergedRes.merged) {
+          lines.splice(0, lines.length, ...mergedRes.content.split(/\r?\n/));
+          // Recompute mask/text so subsequent ops remain aligned
+          const nextMasked = findCodeAndFrontmatterMask(lines);
+          masked.splice(0, masked.length, ...nextMasked);
+          scheduled.push({ lineIndex: -999, block: [] }); // track insertion count cleanly
+          continue;
+        }
+      }
+    }
+
     const checkTargets: string[] = [];
     if (op.gallerySlides && op.gallerySlides.length > 0) {
       for (const s of op.gallerySlides) {
@@ -473,9 +505,10 @@ export function insertVisualsIntoMarkdown(
   }
 
   // Sort descending by lineIndex so earlier line indices never shift
-  scheduled.sort((a, b) => b.lineIndex - a.lineIndex);
+  const actualScheduled = scheduled.filter((s) => s.lineIndex >= 0 && s.block.length > 0);
+  actualScheduled.sort((a, b) => b.lineIndex - a.lineIndex);
 
-  for (const item of scheduled) {
+  for (const item of actualScheduled) {
     const insertAt = Math.min(item.lineIndex + 1, lines.length);
     // Normalize whitespace-only separator lines right at the boundary so clean empty lines frame the card
     if (insertAt > 0 && lines[insertAt - 1].trim() === "" && lines[insertAt - 1].length > 0) {
@@ -501,6 +534,351 @@ export function insertVisualsIntoMarkdown(
   return {
     content: lines.join("\n"),
     insertedCount: scheduled.length,
+  };
+}
+
+export interface ParsedStandaloneImage {
+  url: string;
+  alt: string;
+  widthPx?: number;
+}
+
+export function parseStandaloneImageLine(line: string): ParsedStandaloneImage | null {
+  const md = /^\s*(?:>\s*)?!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)\s*$/.exec(line);
+  if (md) {
+    const rawAlt = md[1] || "";
+    const pipeIdx = rawAlt.lastIndexOf("|");
+    let alt = rawAlt.trim();
+    let widthPx: number | undefined;
+    if (pipeIdx >= 0) {
+      const tail = rawAlt.slice(pipeIdx + 1).trim();
+      const parsedW = Number(tail);
+      if (Number.isFinite(parsedW) && parsedW >= 80 && parsedW <= 1600) {
+        widthPx = Math.round(parsedW);
+        alt = rawAlt.slice(0, pipeIdx).trim();
+      }
+    }
+    return { url: md[2].trim(), alt, widthPx };
+  }
+
+  const wiki = /^\s*(?:>\s*)?!\[\[([^|\]]+)(?:\|([^\]]+))?\]\]\s*$/.exec(line);
+  if (wiki) {
+    const targetPath = wiki[1].trim();
+    if (!/\.(?:png|jpe?g|webp|gif|svg|avif|bmp)$/i.test(targetPath)) {
+      return null;
+    }
+    const tail = (wiki[2] || "").trim();
+    const parsedW = Number(tail);
+    const widthPx =
+      tail && Number.isFinite(parsedW) && parsedW >= 80 && parsedW <= 1600
+        ? Math.round(parsedW)
+        : undefined;
+    const alt = !widthPx && tail ? tail : targetPath.split("/").pop()?.replace(/\.[^.]+$/, "") || "";
+    return { url: targetPath, alt, widthPx };
+  }
+
+  return null;
+}
+
+function findGalleryBlockAtLine(
+  lines: string[],
+  lineIdx: number,
+): { startLine: number; endLine: number; data: VisualGalleryData } | null {
+  if (lineIdx < 0 || lineIdx >= lines.length) return null;
+  let start = -1;
+  for (let i = lineIdx; i >= Math.max(0, lineIdx - 80); i--) {
+    const t = lines[i].trim();
+    if (t.startsWith("```visual-gallery")) {
+      start = i;
+      break;
+    }
+    if (i < lineIdx && t.startsWith("```")) {
+      return null;
+    }
+  }
+  if (start < 0) return null;
+  let end = -1;
+  for (let i = start + 1; i < Math.min(lines.length, start + 160); i++) {
+    if (lines[i].trim() === "```") {
+      end = i;
+      break;
+    }
+  }
+  if (end < 0 || lineIdx > end) return null;
+  try {
+    const parsed = JSON.parse(lines.slice(start + 1, end).join("\n")) as VisualGalleryData;
+    if (!parsed || !Array.isArray(parsed.slides)) return null;
+    return { startLine: start, endLine: end, data: parsed };
+  } catch {
+    return null;
+  }
+}
+
+function expandSingleImageRange(
+  lines: string[],
+  imgLineIdx: number,
+  parsed: ParsedStandaloneImage,
+): { startLine: number; endLine: number; slide: GallerySlide; widthPx?: number; caption?: string } {
+  let startLine = imgLineIdx;
+  let endLine = imgLineIdx;
+  let caption: string | undefined;
+  let sourcePageUrl: string | undefined;
+
+  const extractCaptionAndSource = (rawLine: string) => {
+    const stripped = rawLine.replace(/^\s*>\s*/, "").trim();
+    const inner = stripped.replace(/^\*(.+)\*$/, "$1").trim();
+    const srcMatch = /\[Source(?:\s*\([^)]+\))?\s*↗?\]\((https?:\/\/[^)\s]+)\)/i.exec(inner);
+    if (srcMatch?.[1]) {
+      sourcePageUrl = srcMatch[1];
+    }
+    const cleanCap = inner
+      .replace(/\s*·?\s*\[Source(?:\s*\([^)]+\))?\s*↗?\]\([^)]+\)/gi, "")
+      .trim();
+    if (cleanCap) caption = cleanCap;
+  };
+
+  const isQuotedImg = /^\s*>/.test(lines[imgLineIdx]);
+  if (isQuotedImg) {
+    // Expand over surrounding single-image quote lines if no other prose exists inside it
+    let probeUp = imgLineIdx - 1;
+    while (probeUp >= 0 && /^\s*>/.test(lines[probeUp])) {
+      if (lines[probeUp].replace(/^\s*>\s*/, "").trim() !== "") break;
+      startLine = probeUp;
+      probeUp--;
+    }
+    let probeDown = imgLineIdx + 1;
+    while (probeDown < lines.length && /^\s*>/.test(lines[probeDown])) {
+      const content = lines[probeDown].replace(/^\s*>\s*/, "").trim();
+      if (!content) {
+        endLine = probeDown;
+        probeDown++;
+        continue;
+      }
+      if (/^\*.*\*$/.test(content) && !caption) {
+        extractCaptionAndSource(content);
+        endLine = probeDown;
+        probeDown++;
+        continue;
+      }
+      break;
+    }
+  } else if (imgLineIdx + 1 < lines.length) {
+    const nextTrim = lines[imgLineIdx + 1].trim();
+    if (/^\*[^*].*\*$/.test(nextTrim) && nextTrim.length <= 240) {
+      extractCaptionAndSource(nextTrim);
+      endLine = imgLineIdx + 1;
+    }
+  }
+
+  return {
+    startLine,
+    endLine,
+    widthPx: parsed.widthPx,
+    caption,
+    slide: {
+      url: parsed.url,
+      ...(sourcePageUrl ? { sourcePageUrl } : {}),
+      ...(caption || parsed.alt ? { title: caption || parsed.alt } : {}),
+    },
+  };
+}
+
+function findNearestHeadingAbove(lines: string[], lineIdx: number): string {
+  for (let i = Math.min(lineIdx, lines.length - 1); i >= 0; i--) {
+    const h = isHeadingLine(lines[i]);
+    if (h.isHeading) {
+      return h.text.replace(/==|\*\*/g, "").trim();
+    }
+  }
+  return "";
+}
+
+function findTargetImageOrGalleryBlock(
+  lines: string[],
+  targetLineHint: number,
+  matchSrcHint?: string,
+):
+  | { kind: "gallery"; startLine: number; endLine: number; data: VisualGalleryData }
+  | {
+      kind: "single";
+      startLine: number;
+      endLine: number;
+      slide: GallerySlide;
+      widthPx?: number;
+      caption?: string;
+    }
+  | null {
+  const clampedHint = Math.max(0, Math.min(targetLineHint, Math.max(0, lines.length - 1)));
+
+  // 1. Direct match by dropped-on image src/filename if available
+  if (matchSrcHint?.trim()) {
+    const rawHint = matchSrcHint.trim();
+    let decodedHint = rawHint;
+    try {
+      decodedHint = decodeURIComponent(rawHint);
+    } catch {
+      // Keep rawHint
+    }
+    const baseName = decodedHint.split("?")[0].split("/").pop() || decodedHint;
+    const matchers = [rawHint, decodedHint, sanitizeMarkdownImageUrl(rawHint), baseName].filter(
+      (m) => m.length >= 4,
+    );
+
+    const searchOrder: number[] = [];
+    for (let d = 0; d < lines.length; d++) {
+      if (clampedHint - d >= 0) searchOrder.push(clampedHint - d);
+      if (d > 0 && clampedHint + d < lines.length) searchOrder.push(clampedHint + d);
+    }
+
+    for (const idx of searchOrder) {
+      const line = lines[idx];
+      if (!matchers.some((m) => line.includes(m))) continue;
+      const g = findGalleryBlockAtLine(lines, idx);
+      if (g) return { kind: "gallery", ...g };
+      const single = parseStandaloneImageLine(line);
+      if (single) {
+        return { kind: "single", ...expandSingleImageRange(lines, idx, single) };
+      }
+    }
+  }
+
+  // 2. Scan upward from cursor/drop line across up to 2 blank lines (same section only)
+  let blankSeen = 0;
+  for (let i = clampedHint; i >= 0; i--) {
+    const trimmed = lines[i].trim();
+    const g = findGalleryBlockAtLine(lines, i);
+    if (g) return { kind: "gallery", ...g };
+
+    const single = parseStandaloneImageLine(lines[i]);
+    if (single) {
+      return { kind: "single", ...expandSingleImageRange(lines, i, single) };
+    }
+
+    if (!trimmed) {
+      blankSeen++;
+      if (blankSeen > 2) break;
+      continue;
+    }
+    // Stop immediately on heading, horizontal rule, or normal text above
+    if (isHeadingLine(lines[i]).isHeading || isHorizontalRule(lines[i])) break;
+    // Allow stepping over a short italic figure caption directly underneath an image line
+    if (/^\*[^*].*\*$/.test(trimmed) && i > 0 && parseStandaloneImageLine(lines[i - 1])) {
+      continue;
+    }
+    break;
+  }
+
+  // 3. Also inspect the line directly below if user dropped right onto an image separator
+  if (clampedHint + 1 < lines.length) {
+    const singleBelow = parseStandaloneImageLine(lines[clampedHint + 1]);
+    if (singleBelow) {
+      return { kind: "single", ...expandSingleImageRange(lines, clampedHint + 1, singleBelow) };
+    }
+  }
+
+  return null;
+}
+
+export function hasAdjacentImageOrGallery(markdown: string, lineIndex: number): boolean {
+  const lines = markdown.split(/\r?\n/);
+  return findTargetImageOrGalleryBlock(lines, lineIndex) !== null;
+}
+
+export function mergeSlideIntoAdjacentImageOrGallery(
+  markdown: string,
+  targetLineHint: number,
+  newSlides: GallerySlide[],
+  opts?: {
+    defaultConcept?: string;
+    defaultWidthPx?: number;
+    matchSrcHint?: string;
+  },
+): { content: string; merged: boolean; totalSlides?: number; action?: "appended" | "created" } {
+  if (!newSlides || newSlides.length === 0) {
+    return { content: markdown, merged: false };
+  }
+  const lines = markdown.split(/\r?\n/);
+  const target = findTargetImageOrGalleryBlock(lines, targetLineHint, opts?.matchSrcHint);
+  if (!target) {
+    return { content: markdown, merged: false };
+  }
+
+  const normalizeKey = (u: string) => u.trim().toLowerCase();
+
+  if (target.kind === "gallery") {
+    const nextSlides = [...target.data.slides];
+    let lastAddedOrMatchedIdx = nextSlides.length - 1;
+    for (const s of newSlides) {
+      if (!s.url?.trim()) continue;
+      const key = normalizeKey(s.url);
+      const existingIdx = nextSlides.findIndex((x) => normalizeKey(x.url) === key);
+      if (existingIdx >= 0) {
+        lastAddedOrMatchedIdx = existingIdx;
+      } else {
+        nextSlides.push({
+          url: s.url.trim(),
+          ...(s.thumbnailUrl && s.thumbnailUrl !== s.url ? { thumbnailUrl: s.thumbnailUrl } : {}),
+          ...(s.sourcePageUrl ? { sourcePageUrl: s.sourcePageUrl } : {}),
+          ...(s.source ? { source: s.source } : {}),
+          ...(s.title ? { title: s.title } : {}),
+        });
+        lastAddedOrMatchedIdx = nextSlides.length - 1;
+      }
+    }
+
+    const nextData: VisualGalleryData = {
+      ...target.data,
+      activeIndex: Math.max(0, lastAddedOrMatchedIdx),
+      slides: nextSlides,
+    };
+    const replacement = ["```visual-gallery", JSON.stringify(nextData, null, 2), "```"];
+    lines.splice(target.startLine, target.endLine - target.startLine + 1, ...replacement);
+    return {
+      content: lines.join("\n"),
+      merged: true,
+      totalSlides: nextSlides.length,
+      action: "appended",
+    };
+  }
+
+  const slides: GallerySlide[] = [target.slide];
+  const existingKeys = new Set([normalizeKey(target.slide.url)]);
+  for (const s of newSlides) {
+    if (!s.url?.trim()) continue;
+    const key = normalizeKey(s.url);
+    if (existingKeys.has(key)) continue;
+    existingKeys.add(key);
+    slides.push({
+      url: s.url.trim(),
+      ...(s.thumbnailUrl && s.thumbnailUrl !== s.url ? { thumbnailUrl: s.thumbnailUrl } : {}),
+      ...(s.sourcePageUrl ? { sourcePageUrl: s.sourcePageUrl } : {}),
+      ...(s.source ? { source: s.source } : {}),
+      ...(s.title ? { title: s.title } : {}),
+    });
+  }
+
+  const headingAbove = findNearestHeadingAbove(lines, target.startLine);
+  const concept =
+    target.slide.title?.trim() ||
+    headingAbove ||
+    opts?.defaultConcept?.trim() ||
+    "Visual Study Aid";
+
+  const nextData: VisualGalleryData = {
+    concept,
+    ...(target.caption ? { caption: target.caption } : {}),
+    widthPx: target.widthPx ?? opts?.defaultWidthPx ?? 420,
+    activeIndex: slides.length - 1,
+    includeSourceLinks: true,
+    slides,
+  };
+  const replacement = ["```visual-gallery", JSON.stringify(nextData, null, 2), "```"];
+  lines.splice(target.startLine, target.endLine - target.startLine + 1, ...replacement);
+  return {
+    content: lines.join("\n"),
+    merged: true,
+    totalSlides: slides.length,
+    action: "created",
   };
 }
 

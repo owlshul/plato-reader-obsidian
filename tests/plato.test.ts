@@ -8,14 +8,17 @@ import {
 } from "../src/context.ts";
 import { extractJsonArray } from "../src/visualConceptExtractor.ts";
 import {
+  hasAdjacentImageOrGallery,
   insertVisualsIntoMarkdown,
   matchNoteHeadingForSection,
+  mergeSlideIntoAdjacentImageOrGallery,
 } from "../src/visualInserter.ts";
 import {
   buildCarouselSectionQuery,
   buildNoteImagesAiPrompt,
   cleanExtractedAiModeText,
   cleanSelectionQuery,
+  extractDroppedImageCandidates,
   extractHdImageFromHtml,
   extractInstagramEmbedUrl,
   extractOriginalUrlFromGoogleScripts,
@@ -431,4 +434,64 @@ test("visual integration helpers clean AI Mode text, toggle tags, and place call
     buildCarouselSectionQuery("2. Legislative Relations between Centre and States (Articles 245-255)"),
     "Legislative Relations between Centre and States (Articles 245-255)",
   );
+});
+
+test("drop helpers parse image drops and merge into adjacent carousels cleanly", () => {
+  const fromGoogleHtml = extractDroppedImageCandidates({
+    html: `<a href="https://www.google.com/imgres?imgurl=https%3A%2F%2Fexample.com%2Ffull.png&imgrefurl=https%3A%2F%2Fexample.com%2Fpost"><img src="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTest" alt="Federal Structure Chart"></a>`,
+    allowAnyHttpUrl: true,
+  });
+  assert.equal(fromGoogleHtml.length >= 1, true);
+  assert.equal(fromGoogleHtml[0].url, "https://example.com/full.png");
+  assert.equal(fromGoogleHtml[0].sourcePageUrl, "https://example.com/post");
+
+  const nonImageText = extractDroppedImageCandidates({
+    plainText: "https://en.wikipedia.org/wiki/Parliament_of_India",
+    allowAnyHttpUrl: false,
+  });
+  assert.equal(nonImageText.length, 0);
+
+  const anyUrlOnTarget = extractDroppedImageCandidates({
+    plainText: "https://images.unsplash.com/photo-12345?w=1080",
+    allowAnyHttpUrl: true,
+  });
+  assert.equal(anyUrlOnTarget.length, 1);
+
+  const baseNote = [
+    "## Centre-State Relations",
+    "",
+    "![Distribution Chart|420](https://example.com/chart1.png)",
+    "",
+    "Next paragraph below.",
+  ].join("\n");
+
+  assert.equal(hasAdjacentImageOrGallery(baseNote, 3), true);
+  assert.equal(hasAdjacentImageOrGallery(baseNote, 0), false);
+
+  // Drop 2nd image directly onto/below the standalone image -> converts to 2-slide visual-gallery
+  const created = mergeSlideIntoAdjacentImageOrGallery(
+    baseNote,
+    3,
+    [{ url: "https://example.com/chart2.png", title: "Second Chart" }],
+    { defaultWidthPx: 420 },
+  );
+  assert.equal(created.merged, true);
+  assert.equal(created.action, "created");
+  assert.equal(created.totalSlides, 2);
+  assert.ok(created.content.includes("```visual-gallery"));
+  assert.ok(created.content.includes("https://example.com/chart1.png"));
+  assert.ok(created.content.includes("https://example.com/chart2.png"));
+
+  // Drop 3rd image onto the carousel -> appends slide 3 and focuses activeIndex=2
+  const galleryLines = created.content.split(/\r?\n/);
+  const dropLineOnGallery = galleryLines.findIndex((l) => l.includes("```visual-gallery")) + 2;
+  const appended = mergeSlideIntoAdjacentImageOrGallery(
+    created.content,
+    dropLineOnGallery,
+    [{ url: "https://example.com/chart3.jpg", title: "Third Chart" }],
+  );
+  assert.equal(appended.merged, true);
+  assert.equal(appended.action, "appended");
+  assert.equal(appended.totalSlides, 3);
+  assert.ok(appended.content.includes('"activeIndex": 2'));
 });

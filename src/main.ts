@@ -17,6 +17,7 @@ import {
   SidebarQueryGroup,
   type AiModeCarouselSectionResolved,
 } from "./sidebarView";
+import { findCandidatesForSuggestion, rankCandidatesLocally } from "./visualImageSearch";
 import {
   AIProvider,
   DoubtTurn,
@@ -29,16 +30,22 @@ import {
   syncLegacyFieldsFromChain,
 } from "./types";
 import { analyzeNoteForVisuals } from "./visualConceptExtractor";
-import { renderVisualGalleryBlock, attachNativeImageFallback } from "./visualGallery";
-import { findCandidatesForSuggestion, rankCandidatesLocally } from "./visualImageSearch";
 import {
-  inferExtensionFromUrlOrMime,
   insertVisualsIntoMarkdown,
+  hasAdjacentImageOrGallery,
+  mergeSlideIntoAdjacentImageOrGallery,
+  inferExtensionFromUrlOrMime,
   matchNoteHeadingForSection,
   slugifyFilename,
   type VisualInsertOperation,
 } from "./visualInserter";
-import { cleanExtractedAiModeText } from "./visualQueryHelpers";
+import {
+  attachNativeImageFallback,
+  hasImageInDataTransfer,
+  renderVisualGalleryBlock,
+  resolveDroppedSlidesFromDataTransfer,
+} from "./visualGallery";
+import { cleanExtractedAiModeText, extractDroppedImageCandidates } from "./visualQueryHelpers";
 import { VisualPreviewModal } from "./visualReviewModal";
 import {
   DEFAULT_AI_MODE_PROMPT_TAGS,
@@ -282,15 +289,150 @@ export default class PlatoReaderPlugin extends Plugin {
       renderVisualGalleryBlock(this.app, source, el, ctx, this.settings.visualImageWidthPx);
     });
 
-    this.registerMarkdownPostProcessor((el) => {
+    this.registerMarkdownPostProcessor((el, ctx) => {
       const imgs = Array.from(el.querySelectorAll("img"));
       for (const img of imgs) {
         if (img.classList.contains("vni-gallery-img")) continue;
         const src = img.getAttribute("src") || "";
-        if (!/^https?:\/\//i.test(src)) continue;
-        attachNativeImageFallback(img, src);
+        if (/^https?:\/\//i.test(src)) {
+          attachNativeImageFallback(img, src);
+        }
+
+        const dropHost = (img.closest(".image-embed") as HTMLElement | null) ?? img;
+        if (dropHost.dataset.platoDropBound === "1") continue;
+        dropHost.dataset.platoDropBound = "1";
+
+        dropHost.addEventListener("dragover", (e: DragEvent) => {
+          if (!hasImageInDataTransfer(e.dataTransfer, true)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+          dropHost.classList.add("vni-img-drop-target");
+        });
+        dropHost.addEventListener("dragleave", (e: DragEvent) => {
+          const related = e.relatedTarget as Node | null;
+          if (related && dropHost.contains(related)) return;
+          dropHost.classList.remove("vni-img-drop-target");
+        });
+        dropHost.addEventListener("drop", async (e: DragEvent) => {
+          if (!hasImageInDataTransfer(e.dataTransfer, true)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          dropHost.classList.remove("vni-img-drop-target");
+
+          const abstract = this.app.vault.getAbstractFileByPath(ctx.sourcePath);
+          if (!(abstract instanceof TFile)) return;
+          const section = ctx.getSectionInfo(el);
+          const hintLine = section?.lineStart ?? 0;
+          const srcAttr = dropHost.getAttribute("src") || src;
+          await this.mergeDroppedDataTransferIntoFile(
+            abstract,
+            hintLine,
+            e.dataTransfer,
+            this.extractSrcMatchHint(srcAttr, img),
+            true,
+          );
+        });
       }
     });
+
+    // Support dropping an image onto an existing standalone image inside CM6 Live Preview
+    let activeLivePreviewDropEl: HTMLElement | null = null;
+    const clearLiveDropHighlight = () => {
+      if (activeLivePreviewDropEl) {
+        activeLivePreviewDropEl.classList.remove("vni-img-drop-target");
+        activeLivePreviewDropEl = null;
+      }
+    };
+
+    this.registerDomEvent(document, "dragover", (e: DragEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target || target.closest(".vni-gallery-card")) {
+        clearLiveDropHighlight();
+        return;
+      }
+      const inEditor = target.closest(".markdown-source-view.mod-cm6");
+      const embedEl = (target.closest(".image-embed, img") as HTMLElement | null);
+      if (!inEditor || !embedEl || !hasImageInDataTransfer(e.dataTransfer, true)) {
+        clearLiveDropHighlight();
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      if (activeLivePreviewDropEl && activeLivePreviewDropEl !== embedEl) {
+        clearLiveDropHighlight();
+      }
+      activeLivePreviewDropEl = embedEl;
+      embedEl.classList.add("vni-img-drop-target");
+    });
+
+    this.registerDomEvent(document, "dragleave", (e: DragEvent) => {
+      if (!activeLivePreviewDropEl) return;
+      const related = e.relatedTarget as Node | null;
+      if (!related || !activeLivePreviewDropEl.contains(related)) {
+        clearLiveDropHighlight();
+      }
+    });
+
+    this.registerDomEvent(document, "drop", async (e: DragEvent) => {
+      const target = e.target as HTMLElement | null;
+      clearLiveDropHighlight();
+      if (!target || target.closest(".vni-gallery-card")) return;
+      const inEditor = target.closest(".markdown-source-view.mod-cm6");
+      const embedEl = (target.closest(".image-embed, img") as HTMLElement | null);
+      if (!inEditor || !embedEl || !hasImageInDataTransfer(e.dataTransfer, true)) return;
+
+      const mdView = this.app.workspace.getActiveViewOfType(MarkdownView);
+      const file = mdView?.file;
+      if (!mdView || !file) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      const imgEl = embedEl.tagName === "IMG" ? (embedEl as HTMLImageElement) : embedEl.querySelector("img");
+      const rawSrc = embedEl.getAttribute("src") || imgEl?.getAttribute("src") || "";
+      const dropPos = (mdView.editor as unknown as { posAtMouse?: (ev: MouseEvent) => { line: number } }).posAtMouse?.(e);
+      const lineHint = dropPos?.line ?? mdView.editor.getCursor().line;
+      await this.mergeDroppedDataTransferIntoFile(
+        file,
+        lineHint,
+        e.dataTransfer,
+        this.extractSrcMatchHint(rawSrc, imgEl),
+        true,
+      );
+    });
+
+    // Support dropping an image directly below an existing image / gallery on the editor canvas
+    this.registerEvent(
+      this.app.workspace.on("editor-drop", (evt, editor, info) => {
+        if (evt.defaultPrevented || !info.file || !evt.dataTransfer) return;
+        const targetEl = evt.target as HTMLElement | null;
+        if (targetEl?.closest(".vni-gallery-card")) return;
+        if (!hasImageInDataTransfer(evt.dataTransfer, false)) return;
+
+        const dtSnapshot = evt.dataTransfer;
+        const hasSyncFiles = Array.from(dtSnapshot.files || []).some(
+          (f) => f.type.startsWith("image/") || /\.(?:png|jpe?g|webp|gif|svg|avif|bmp)$/i.test(f.name),
+        );
+        const hasSyncUrl =
+          extractDroppedImageCandidates({
+            html: dtSnapshot.getData("text/html") || "",
+            uriList: dtSnapshot.getData("text/uri-list") || "",
+            plainText: dtSnapshot.getData("text/plain") || "",
+            allowAnyHttpUrl: false,
+          }).length > 0;
+        if (!hasSyncFiles && !hasSyncUrl) return;
+
+        const dropPos = (editor as unknown as { posAtMouse?: (ev: DragEvent) => { line: number } }).posAtMouse?.(evt);
+        const dropLine = dropPos?.line ?? editor.getCursor().line;
+        if (!hasAdjacentImageOrGallery(editor.getValue(), dropLine)) return;
+
+        evt.preventDefault();
+        const targetFile = info.file;
+        void this.mergeDroppedDataTransferIntoFile(targetFile, dropLine, dtSnapshot, undefined, false);
+      }),
+    );
 
     this.pill = new FloatingExplainPill((action: PillAction) => {
       const captured = this.captureActiveSelection() ?? this.pendingSelection;
@@ -1704,12 +1846,65 @@ export default class PlatoReaderPlugin extends Plugin {
           widthPx: this.settings.visualImageWidthPx,
           includeCaptions: false,
           includeSourceLinks: false,
+          mergeAdjacent: true,
         },
       ]);
       return res.content;
     });
 
     new Notice(`Inserted image into "${targetFile.basename}".`);
+  }
+
+  private extractSrcMatchHint(rawSrc: string, imgEl?: HTMLImageElement | null): string | undefined {
+    const clean = (rawSrc || "").trim();
+    if (!clean) {
+      return imgEl?.getAttribute("alt")?.trim() || undefined;
+    }
+    if (/^https?:\/\//i.test(clean)) return clean;
+    if (/^(?:app|capacitor|file):\/\//i.test(clean)) {
+      try {
+        const pathname = decodeURIComponent(new URL(clean).pathname);
+        return pathname.split("/").pop() || clean;
+      } catch {
+        return clean;
+      }
+    }
+    return clean;
+  }
+
+  private async mergeDroppedDataTransferIntoFile(
+    file: TFile,
+    lineHint: number,
+    dt: DataTransfer | null,
+    matchSrcHint: string | undefined,
+    allowAnyHttpUrl: boolean,
+  ): Promise<boolean> {
+    const slides = await resolveDroppedSlidesFromDataTransfer(this.app, file.path, dt, allowAnyHttpUrl);
+    if (slides.length === 0) return false;
+
+    let resultAction: "appended" | "created" | undefined;
+    let totalSlides = 0;
+
+    await this.app.vault.process(file, (content) => {
+      const merged = mergeSlideIntoAdjacentImageOrGallery(content, lineHint, slides, {
+        defaultWidthPx: this.settings.visualImageWidthPx,
+        matchSrcHint,
+      });
+      if (!merged.merged) return content;
+      resultAction = merged.action;
+      totalSlides = merged.totalSlides ?? 0;
+      return merged.content;
+    });
+
+    if (resultAction === "created") {
+      new Notice(`Combined into scrollable carousel (${totalSlides} slides).`);
+      return true;
+    }
+    if (resultAction === "appended") {
+      new Notice(`Added slide to carousel (${totalSlides} slides).`);
+      return true;
+    }
+    return false;
   }
 
   private async insertAiModeTextIntoNote(aiText: string, queryHint?: string): Promise<void> {
