@@ -1895,6 +1895,10 @@
   color: var(--text-normal);
   border-color: var(--interactive-accent);
 }
+.vni-gallery-action-btn.is-active {
+  color: var(--interactive-accent);
+  border-color: var(--interactive-accent);
+}
 .vni-gallery-action-btn.is-danger:hover {
   color: var(--text-error, #e5484d);
   border-color: var(--text-error, #e5484d);

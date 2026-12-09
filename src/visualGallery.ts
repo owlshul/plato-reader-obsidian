@@ -724,9 +724,9 @@ export function renderVisualGalleryBlock(
 
   const actionGroup = controls.createDiv({ cls: "vni-gallery-actions" });
   const saveDefaultBtn = actionGroup.createEl("button", {
-    text: "Set Cover",
+    text: "Add to Cover",
     cls: "vni-gallery-action-btn",
-    attr: { title: "Save this slide as the default cover image", type: "button" },
+    attr: { title: "Make this image Slide 1 (cover) of the carousel", type: "button" },
   });
   const pinSingleBtn = actionGroup.createEl("button", {
     text: "Keep Only This",
@@ -800,7 +800,14 @@ export function renderVisualGalleryBlock(
       }
     }
 
-    saveDefaultBtn.style.display = total > 1 && currentIdx !== savedIdx ? "" : "none";
+    if (total <= 1) {
+      saveDefaultBtn.style.display = "none";
+    } else {
+      saveDefaultBtn.style.display = "";
+      const isCurrentCover = currentIdx === 0 && savedIdx === 0;
+      saveDefaultBtn.setText(isCurrentCover ? "Cover ✓" : "Add to Cover");
+      saveDefaultBtn.toggleClass("is-active", isCurrentCover);
+    }
 
     captionBox.empty();
     const em = captionBox.createEl("em");
@@ -878,14 +885,24 @@ export function renderVisualGalleryBlock(
   });
 
   saveDefaultBtn.addEventListener("click", async () => {
-    const nextData: VisualGalleryData = { ...gallery, widthPx: currentWidth, activeIndex: currentIdx };
+    const selected = gallery.slides[currentIdx];
+    const reordered =
+      currentIdx === 0
+        ? gallery.slides
+        : [selected, ...gallery.slides.filter((_, idx) => idx !== currentIdx)];
+    const nextData: VisualGalleryData = {
+      ...gallery,
+      widthPx: currentWidth,
+      activeIndex: 0,
+      slides: reordered,
+    };
     const ok = await replaceCodeBlockLines(app, el, ctx, () => [
       "```visual-gallery",
       JSON.stringify(nextData, null, 2),
       "```",
     ]);
     if (ok) {
-      new Notice(`Saved slide ${currentIdx + 1} as cover for "${gallery.concept}".`);
+      new Notice(`Moved slide ${currentIdx + 1} to cover (Slide 1) for "${gallery.concept}".`);
     }
   });
 
