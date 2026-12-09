@@ -1200,6 +1200,46 @@
   font-size: 12.5px;
 }
 
+.plato-icon-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.plato-icon-action-btn:hover {
+  border-color: var(--interactive-accent);
+  color: var(--interactive-accent);
+}
+
+.plato-icon-action-btn.is-primary {
+  background: #0a84ff;
+  border-color: #0a84ff;
+  color: #ffffff;
+}
+
+.plato-icon-action-btn.is-primary:hover {
+  background: #0070e0;
+  border-color: #0070e0;
+  color: #ffffff;
+}
+
+.plato-icon-action-btn.is-mic.is-listening {
+  background: rgba(229, 72, 77, 0.14);
+  border-color: #e5484d;
+  color: #e5484d;
+}
+
 .plato-submode-seg {
   display: inline-flex;
   align-items: center;

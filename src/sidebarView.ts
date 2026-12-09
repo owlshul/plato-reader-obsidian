@@ -578,6 +578,7 @@ export class PlatoSidebarView extends ItemView {
   private exploreFocusChipTextEl!: HTMLDivElement;
   private searchInputEl!: HTMLInputElement;
   private searchGoBtnEl!: HTMLButtonElement;
+  private searchMicBtnEl!: HTMLButtonElement;
   private imagesSubToggleEl!: HTMLDivElement;
   private imagesWebBtnEl!: HTMLButtonElement;
   private imagesGridBtnEl!: HTMLButtonElement;
@@ -598,6 +599,7 @@ export class PlatoSidebarView extends ItemView {
   private currentQuery = "";
   private isStagedAiMode = false;
   private pendingComposerPrompt: string | null = null;
+  private pendingAutoMic = false;
   private activeGroup: SidebarQueryGroup | null = null;
   private noteGroups: SidebarQueryGroup[] = [];
   private searchNonce = 0;
@@ -796,7 +798,7 @@ export class PlatoSidebarView extends ItemView {
     });
     this.exploreFocusChipTextEl = this.exploreFocusChipEl.createDiv({ cls: "plato-sidebar-focus-text" });
 
-    // Step 1: Search bar + contextual view switcher / nav
+    // Step 1: Compact search bar + icon actions + contextual view switcher / nav
     const searchRow = exploreTop.createDiv({ cls: "plato-explore-search-row" });
     this.searchInputEl = searchRow.createEl("input", {
       type: "text",
@@ -804,9 +806,24 @@ export class PlatoSidebarView extends ItemView {
       cls: "plato-explore-input",
     });
     this.searchGoBtnEl = searchRow.createEl("button", {
-      text: "Go",
-      cls: "plato-action-btn is-primary",
-      attr: { type: "button" },
+      cls: "plato-icon-action-btn is-primary",
+      attr: { type: "button", title: "Search", "aria-label": "Search" },
+    });
+    this.searchGoBtnEl.innerHTML =
+      `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>`;
+
+    this.searchMicBtnEl = searchRow.createEl("button", {
+      cls: "plato-icon-action-btn is-mic",
+      attr: {
+        type: "button",
+        title: "Enable microphone in Google AI Mode",
+        "aria-label": "Enable microphone in Google AI Mode",
+      },
+    });
+    this.searchMicBtnEl.innerHTML =
+      `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>`;
+    this.searchMicBtnEl.addEventListener("click", () => {
+      void this.triggerAiModeMicrophone();
     });
 
     this.imagesSubToggleEl = searchRow.createDiv({ cls: "plato-submode-seg" });
@@ -1211,7 +1228,12 @@ export class PlatoSidebarView extends ItemView {
     const showingWeb = isAiMode || this.imagesViewMode === "web";
 
     this.syncExploreSearchPlaceholder();
-    this.searchGoBtnEl.setText(isAiMode ? "Search" : "Go");
+    const searchLabel = isAiMode ? "Ask Google AI Mode" : "Search Images";
+    this.searchGoBtnEl.setAttribute("title", searchLabel);
+    this.searchGoBtnEl.setAttribute("aria-label", searchLabel);
+    if (this.searchMicBtnEl) {
+      this.searchMicBtnEl.style.display = showingWeb ? "inline-flex" : "none";
+    }
 
     this.imagesSubToggleEl.style.display = isAiMode ? "none" : "inline-flex";
     this.imagesWebBtnEl.toggleClass("is-active", this.imagesViewMode === "web");
@@ -1533,6 +1555,142 @@ export class PlatoSidebarView extends ItemView {
     }
   }
 
+  private async tryTriggerPendingMic(): Promise<void> {
+    if (!this.pendingAutoMic) return;
+    this.pendingAutoMic = false;
+    await this.activateGoogleWebviewMicrophone();
+  }
+
+  private async triggerAiModeMicrophone(): Promise<void> {
+    if (!Platform.isDesktopApp) {
+      const w = window as unknown as {
+        SpeechRecognition?: new () => {
+          lang: string;
+          interimResults: boolean;
+          onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+          onerror: (() => void) | null;
+          onend: (() => void) | null;
+          start: () => void;
+        };
+        webkitSpeechRecognition?: new () => {
+          lang: string;
+          interimResults: boolean;
+          onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+          onerror: (() => void) | null;
+          onend: (() => void) | null;
+          start: () => void;
+        };
+      };
+      const SpeechRec = w.SpeechRecognition || w.webkitSpeechRecognition;
+      if (SpeechRec) {
+        const rec = new SpeechRec();
+        rec.lang = "en-US";
+        rec.interimResults = false;
+        this.searchMicBtnEl?.addClass("is-listening");
+        rec.onresult = (ev) => {
+          const transcript = ev.results?.[0]?.[0]?.transcript?.trim() || "";
+          if (transcript) {
+            this.searchInputEl.value = transcript;
+            this.submitPromptToGoogleAiMode(transcript);
+          }
+        };
+        rec.onerror = () => this.searchMicBtnEl?.removeClass("is-listening");
+        rec.onend = () => this.searchMicBtnEl?.removeClass("is-listening");
+        rec.start();
+        return;
+      }
+      this.loadGoogleWebview("", true);
+      return;
+    }
+
+    if (!this.webviewEl || !this.googleWebPaneEl.contains(this.webviewEl) || this.isStagedAiMode) {
+      this.isStagedAiMode = false;
+      this.pendingAutoMic = true;
+      this.loadGoogleWebview("", true);
+      return;
+    }
+
+    await this.activateGoogleWebviewMicrophone();
+  }
+
+  private async activateGoogleWebviewMicrophone(): Promise<void> {
+    if (!this.webviewEl?.executeJavaScript) return;
+    this.webviewEl.focus();
+
+    const script = `(() => {
+      return new Promise((resolve) => {
+        const selectors = [
+          'button[aria-label*="voice" i]',
+          'button[aria-label*="microphone" i]',
+          'button[aria-label*="mic" i]',
+          'button[aria-label*="speak" i]',
+          '[role="button"][aria-label*="voice" i]',
+          '[role="button"][aria-label*="microphone" i]',
+          '[role="button"][aria-label*="speak" i]',
+          '[data-tooltip*="voice" i]',
+          '[data-tooltip*="microphone" i]',
+          'div.XDyW0e[role="button"]',
+          '[jsname="F7YDgf"]'
+        ];
+
+        const findMicButton = () => {
+          for (const sel of selectors) {
+            const matches = Array.from(document.querySelectorAll(sel));
+            for (const el of matches) {
+              const r = el.getBoundingClientRect();
+              if (r.width > 0 && r.height > 0) return el;
+            }
+          }
+          const inputs = Array.from(document.querySelectorAll('textarea, [contenteditable="true"], input[name="q"]'));
+          for (const inp of inputs) {
+            const box = inp.closest('form, [role="search"], div');
+            if (!box) continue;
+            const btns = Array.from(box.querySelectorAll('button, [role="button"]'));
+            for (const b of btns) {
+              const label = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.textContent || '')).toLowerCase();
+              if (/voice|mic|speak|audio/.test(label)) {
+                const r = b.getBoundingClientRect();
+                if (r.width > 0 && r.height > 0) return b;
+              }
+            }
+          }
+          return null;
+        };
+
+        let tries = 0;
+        const poll = () => {
+          tries++;
+          const btn = findMicButton();
+          if (btn) {
+            btn.scrollIntoView({ block: 'nearest' });
+            if (typeof btn.focus === 'function') btn.focus();
+            btn.click();
+            resolve({ clicked: true, label: btn.getAttribute('aria-label') || btn.className || 'mic' });
+            return;
+          }
+          if (tries >= 10) {
+            resolve({ clicked: false });
+            return;
+          }
+          window.setTimeout(poll, 200);
+        };
+        poll();
+      });
+    })()`;
+
+    try {
+      const res = await this.webviewEl.executeJavaScript<{ clicked?: boolean }>(script, true);
+      if (res?.clicked) {
+        this.searchMicBtnEl?.addClass("is-listening");
+        window.setTimeout(() => this.searchMicBtnEl?.removeClass("is-listening"), 3500);
+      } else {
+        new Notice("Microphone button not found on this Google page yet—tap once AI Mode finishes loading.");
+      }
+    } catch {
+      new Notice("Could not activate microphone inside Google AI Mode.");
+    }
+  }
+
   private loadGoogleWebview(query: string, forceBaseAiUrl = false): void {
     const targetUrl =
       this.mode === "ai-mode"
@@ -1560,6 +1718,7 @@ export class PlatoSidebarView extends ItemView {
           void this.trySubmitPendingComposerPrompt();
           void this.injectAiModeNoteButtons();
         }
+        void this.tryTriggerPendingMic();
         void this.injectWebviewImageTools();
       });
 
