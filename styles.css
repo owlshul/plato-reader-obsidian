@@ -717,19 +717,57 @@
   text-overflow: ellipsis;
 }
 
-.plato-sidebar-composer {
+.plato-bottom-dock {
   flex-shrink: 0;
-  /* Extra bottom clearance keeps Ask/model controls above Obsidian's desktop status bar */
-  padding: 10px 12px 34px 12px;
+  /* Extra bottom clearance keeps bottom controls clear of desktop status bar */
+  padding: 8px 10px 32px 10px;
   border-top: 1px solid var(--background-modifier-border);
-  background: var(--background-primary);
+  background: var(--background-secondary-alt, var(--background-primary));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plato-sidebar-root.is-mobile .plato-bottom-dock {
+  padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+}
+
+.plato-tools-tray {
   display: flex;
   flex-direction: column;
   gap: 7px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
 }
 
-.plato-sidebar-root.is-mobile .plato-sidebar-composer {
-  padding-bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+.plato-tray-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.plato-dock-input-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 5px;
+}
+
+.plato-dock-quick-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 1px 0;
+}
+
+.plato-dock-quick-row::-webkit-scrollbar {
+  display: none;
 }
 
 .plato-sidebar-composer-options {
@@ -819,19 +857,22 @@
 }
 
 .plato-sidebar-input {
-  width: 100%;
-  resize: vertical;
-  min-height: 52px;
-  max-height: 140px;
-  background: var(--background-secondary);
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  height: 30px;
+  min-height: 30px;
+  max-height: 96px;
+  background: var(--background-primary);
   border: 1px solid var(--background-modifier-border);
   color: var(--text-normal);
   font-family: var(--font-interface);
-  font-size: 13px;
-  line-height: 1.45;
-  padding: 8px 10px;
-  border-radius: 7px;
+  font-size: 12.5px;
+  line-height: 1.35;
+  padding: 6px 9px;
+  border-radius: 6px;
   outline: none;
+  box-sizing: border-box;
 }
 
 .plato-sidebar-input:focus {
@@ -1190,23 +1231,29 @@
 
 .plato-explore-input {
   flex: 1;
-  min-width: 120px;
-  height: 28px;
+  min-width: 0;
+  height: 30px;
   padding: 0 9px;
   border-radius: 6px;
   border: 1px solid var(--background-modifier-border);
   background: var(--background-primary);
   color: var(--text-normal);
   font-size: 12.5px;
+  box-sizing: border-box;
+}
+
+.plato-explore-input:focus {
+  border-color: #0a84ff;
+  outline: none;
 }
 
 .plato-icon-action-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  min-width: 28px;
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
   padding: 0;
   border-radius: 6px;
   border: 1px solid var(--background-modifier-border);
@@ -1217,9 +1264,14 @@
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 
-.plato-icon-action-btn:hover {
+.plato-icon-action-btn:hover,
+.plato-icon-action-btn.is-active {
   border-color: var(--interactive-accent);
   color: var(--interactive-accent);
+}
+
+.plato-icon-action-btn.is-active {
+  background: rgba(158, 102, 46, 0.12);
 }
 
 .plato-icon-action-btn.is-primary {
@@ -1299,11 +1351,18 @@
 }
 
 .plato-explore-tags-row {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
-  flex: 1;
+  flex-shrink: 0;
+}
+
+.plato-note-visuals-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
 }
 
 .plato-chip-btn {
@@ -1347,8 +1406,7 @@
 }
 
 .plato-note-visuals-drawer {
-  border-top: 1px solid var(--background-modifier-border);
-  padding-top: 6px;
+  padding-top: 2px;
 }
 
 .plato-nv-header {
