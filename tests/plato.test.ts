@@ -527,3 +527,38 @@ test("buildMultipartAudioBody formats audio upload payload cleanly", () => {
   assert.ok(text.includes('filename="speech.webm"'));
   assert.ok(text.includes("Content-Type: audio/webm"));
 });
+
+test("transcribeAudio fails over cleanly from restricted Groq org to Gemini", async () => {
+  const settings = createDefaultSettings();
+  settings.modelChain = [
+    { provider: "groq", model: "openai/gpt-oss-120b" },
+    { provider: "gemini", model: "gemini-2.5-flash" },
+  ];
+  settings.apiKeys.groq = "gsk_restricted";
+  settings.apiKeys.gemini = "gem_ok";
+
+  const seenUrls: string[] = [];
+  const ai = new PlatoAIService(async (req) => {
+    seenUrls.push(req.url);
+    if (req.url.includes("groq.com")) {
+      return {
+        status: 403,
+        json: { error: { message: "Your organization has been restricted." } },
+        text: "",
+      };
+    }
+    return {
+      status: 200,
+      json: {
+        candidates: [{ content: { parts: [{ text: "Explain Article 124 and Collegium" }] } }],
+      },
+      text: "",
+    };
+  });
+
+  const transcript = await ai.transcribeAudio(new Uint8Array([1, 2, 3, 4]).buffer, "audio/webm", settings);
+  assert.equal(transcript, "Explain Article 124 and Collegium");
+  assert.equal(seenUrls.length, 2);
+  assert.ok(seenUrls[0].includes("groq.com"));
+  assert.ok(seenUrls[1].includes("generativelanguage"));
+});

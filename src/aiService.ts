@@ -687,84 +687,116 @@ export class PlatoAIService {
           ? "wav"
           : "webm";
 
-    const groqKey = settings.apiKeys.groq?.trim();
-    const openAiKey = settings.apiKeys.openai?.trim();
-    const geminiKey = settings.apiKeys.gemini?.trim();
-
-    if (groqKey || openAiKey) {
-      const useGroq = Boolean(groqKey);
-      const url = useGroq
-        ? "https://api.groq.com/openai/v1/audio/transcriptions"
-        : "https://api.openai.com/openai/v1/audio/transcriptions";
-      const apiKey = (useGroq ? groqKey : openAiKey)!;
-      const model = useGroq ? "whisper-large-v3-turbo" : "whisper-1";
-      const boundary = `----PlatoAudio${Date.now().toString(36)}`;
-      const body = buildMultipartAudioBody(
-        boundary,
-        { model, response_format: "json" },
-        audioBytes,
-        `speech.${ext}`,
-        cleanMime,
-      );
-      const res = await this.requester({
-        url,
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": `multipart/form-data; boundary=${boundary}`,
-        },
-        body,
-      });
-      const data = this.parseJsonObject(res);
-      if (res.status < 200 || res.status >= 300) {
-        throw new Error(
-          this.extractApiErrorMessage(data) ?? `Voice transcription failed (HTTP ${res.status}).`,
-        );
+    // Follow configured modelChain order first, then any remaining audio-capable configured provider
+    const chain = buildChainFromLegacyFields(settings);
+    const audioOrder: Array<"gemini" | "groq" | "openai"> = [];
+    for (const entry of chain) {
+      if (
+        (entry.provider === "gemini" || entry.provider === "groq" || entry.provider === "openai") &&
+        settings.apiKeys[entry.provider]?.trim() &&
+        !audioOrder.includes(entry.provider)
+      ) {
+        audioOrder.push(entry.provider);
       }
-      const txt = typeof data?.text === "string" ? data.text.trim() : "";
-      if (txt) return txt;
-      throw new Error("Could not detect clear speech.");
+    }
+    for (const fallbackProv of ["gemini", "openai", "groq"] as const) {
+      if (settings.apiKeys[fallbackProv]?.trim() && !audioOrder.includes(fallbackProv)) {
+        audioOrder.push(fallbackProv);
+      }
     }
 
-    if (geminiKey) {
-      const b64 = arrayBufferToBase64Chunked(audioBytes);
-      const res = await this.requester({
-        url: `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
+    if (audioOrder.length === 0) {
+      throw new Error("Add a Gemini, Groq, or OpenAI key in PlatoReader Settings for voice input.");
+    }
+
+    let lastError = "Could not transcribe voice input.";
+
+    for (const prov of audioOrder) {
+      const apiKey = settings.apiKeys[prov]!.trim();
+      try {
+        if (prov === "groq" || prov === "openai") {
+          const url = prov === "groq"
+            ? "https://api.groq.com/openai/v1/audio/transcriptions"
+            : "https://api.openai.com/openai/v1/audio/transcriptions";
+          const model = prov === "groq" ? "whisper-large-v3-turbo" : "whisper-1";
+          const boundary = `----PlatoAudio${Date.now().toString(36)}`;
+          const body = buildMultipartAudioBody(
+            boundary,
+            { model, response_format: "json" },
+            audioBytes,
+            `speech.${ext}`,
+            cleanMime,
+          );
+          const res = await this.requester({
+            url,
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              "Content-Type": `multipart/form-data; boundary=${boundary}`,
+            },
+            body,
+          });
+          const data = this.parseJsonObject(res);
+          if (res.status < 200 || res.status >= 300) {
+            lastError =
+              this.extractApiErrorMessage(data) ?? `${prov} transcription failed (HTTP ${res.status}).`;
+            continue;
+          }
+          const txt = typeof data?.text === "string" ? data.text.trim() : "";
+          if (txt) return txt;
+          lastError = "Could not detect clear speech.";
+          continue;
+        }
+
+        if (prov === "gemini") {
+          const configuredGeminiModel = chain.find((c) => c.provider === "gemini")?.model;
+          const geminiModel =
+            configuredGeminiModel && /gemini-(?:1\.5|2\.\d)/i.test(configuredGeminiModel)
+              ? configuredGeminiModel
+              : "gemini-2.5-flash";
+          const b64 = arrayBufferToBase64Chunked(audioBytes);
+          const res = await this.requester({
+            url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [
                 {
-                  text: "Transcribe this spoken audio verbatim as clean plain text. Return only the spoken words with no preamble or quotes.",
-                },
-                {
-                  inlineData: {
-                    mimeType: cleanMime,
-                    data: b64,
-                  },
+                  parts: [
+                    {
+                      text: "Transcribe this spoken audio verbatim as plain text. Return only the spoken words with no preamble or quotes.",
+                    },
+                    {
+                      inlineData: {
+                        mimeType: cleanMime,
+                        data: b64,
+                      },
+                    },
+                  ],
                 },
               ],
-            },
-          ],
-          generationConfig: { temperature: 0 },
-        }),
-      });
-      const data = this.parseJsonObject(res);
-      if (res.status < 200 || res.status >= 300) {
-        throw new Error(
-          this.extractApiErrorMessage(data) ?? `Gemini voice transcription failed (HTTP ${res.status}).`,
-        );
+              generationConfig: { temperature: 0 },
+            }),
+          });
+          const data = this.parseJsonObject(res);
+          if (res.status < 200 || res.status >= 300) {
+            lastError =
+              this.extractApiErrorMessage(data) ?? `Gemini transcription failed (HTTP ${res.status}).`;
+            continue;
+          }
+          const candidates = Array.isArray(data?.candidates) ? data.candidates : [];
+          const parts =
+            (candidates[0] as { content?: { parts?: Array<{ text?: string }> } })?.content?.parts ?? [];
+          const text = parts.map((p) => p.text ?? "").join("").trim();
+          if (text) return text;
+          lastError = "Could not detect clear speech.";
+        }
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
       }
-      const candidates = Array.isArray(data?.candidates) ? data.candidates : [];
-      const parts = (candidates[0] as { content?: { parts?: Array<{ text?: string }> } })?.content?.parts ?? [];
-      const text = parts.map((p) => p.text ?? "").join("").trim();
-      if (text) return text;
-      throw new Error("Could not detect clear speech.");
     }
 
-    throw new Error("Add a Groq, Gemini, or OpenAI key in PlatoReader Settings to use voice input.");
+    throw new Error(lastError);
   }
 
   private parseJsonObject(res: HttpResponseData): Record<string, unknown> | null {

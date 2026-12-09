@@ -1750,7 +1750,12 @@ export class PlatoSidebarView extends ItemView {
             this.submitComposer();
           } else {
             this.activeGroup = null;
-            this.runExploreSearch(this.resolveEffectiveQuery() || transcript);
+            const queryToRun = this.resolveEffectiveQuery() || transcript;
+            if (this.mode === "ai-mode") {
+              this.submitPromptToGoogleAiMode(queryToRun);
+            } else {
+              this.runExploreSearch(queryToRun);
+            }
           }
         } catch (err) {
           inputEl.placeholder = origPlaceholder;
@@ -1788,8 +1793,15 @@ export class PlatoSidebarView extends ItemView {
       const wv = document.createElement("webview") as ElectronWebviewElement;
       wv.className = "vni-sidebar-webview";
       wv.setAttribute("allowpopups", "");
+      wv.setAttribute("allow", "microphone *");
       wv.setAttribute("partition", "persist:vni-google");
       wv.src = targetUrl;
+
+      wv.addEventListener("permissionrequest", (evt: Event & { permission?: string; request?: { allow?: () => void } }) => {
+        if (evt.permission === "media" || evt.permission === "microphone" || evt.permission === "audioCapture") {
+          evt.request?.allow?.();
+        }
+      });
 
       wv.addEventListener("did-finish-load", () => {
         if (this.mode === "ai-mode") {
