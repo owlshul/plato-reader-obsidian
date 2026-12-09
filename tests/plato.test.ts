@@ -494,4 +494,19 @@ test("drop helpers parse image drops and merge into adjacent carousels cleanly",
   assert.equal(appended.action, "appended");
   assert.equal(appended.totalSlides, 3);
   assert.ok(appended.content.includes('"activeIndex": 2'));
+
+  // Drop onto left half ("front") -> prepends as first slide and focuses activeIndex=0
+  const prepended = mergeSlideIntoAdjacentImageOrGallery(
+    appended.content,
+    dropLineOnGallery,
+    [{ url: "https://example.com/chart0.png", title: "Front Chart" }],
+    { position: "front" },
+  );
+  assert.equal(prepended.merged, true);
+  assert.equal(prepended.totalSlides, 4);
+  assert.ok(prepended.content.includes('"activeIndex": 0'));
+  assert.ok(
+    prepended.content.indexOf("https://example.com/chart0.png") <
+      prepended.content.indexOf("https://example.com/chart1.png"),
+  );
 });

@@ -792,6 +792,7 @@ export function mergeSlideIntoAdjacentImageOrGallery(
     defaultConcept?: string;
     defaultWidthPx?: number;
     matchSrcHint?: string;
+    position?: "front" | "back";
   },
 ): { content: string; merged: boolean; totalSlides?: number; action?: "appended" | "created" } {
   if (!newSlides || newSlides.length === 0) {
@@ -804,31 +805,42 @@ export function mergeSlideIntoAdjacentImageOrGallery(
   }
 
   const normalizeKey = (u: string) => u.trim().toLowerCase();
+  const insertAtFront = opts?.position === "front";
+  const formatSlideEntry = (s: GallerySlide): GallerySlide => ({
+    url: s.url.trim(),
+    ...(s.thumbnailUrl && s.thumbnailUrl !== s.url ? { thumbnailUrl: s.thumbnailUrl } : {}),
+    ...(s.sourcePageUrl ? { sourcePageUrl: s.sourcePageUrl } : {}),
+    ...(s.source ? { source: s.source } : {}),
+    ...(s.title ? { title: s.title } : {}),
+  });
 
   if (target.kind === "gallery") {
     const nextSlides = [...target.data.slides];
-    let lastAddedOrMatchedIdx = nextSlides.length - 1;
+    const addedToFront: GallerySlide[] = [];
+    let focusIdx = nextSlides.length - 1;
+
     for (const s of newSlides) {
       if (!s.url?.trim()) continue;
       const key = normalizeKey(s.url);
       const existingIdx = nextSlides.findIndex((x) => normalizeKey(x.url) === key);
       if (existingIdx >= 0) {
-        lastAddedOrMatchedIdx = existingIdx;
+        focusIdx = existingIdx;
+      } else if (insertAtFront) {
+        addedToFront.push(formatSlideEntry(s));
       } else {
-        nextSlides.push({
-          url: s.url.trim(),
-          ...(s.thumbnailUrl && s.thumbnailUrl !== s.url ? { thumbnailUrl: s.thumbnailUrl } : {}),
-          ...(s.sourcePageUrl ? { sourcePageUrl: s.sourcePageUrl } : {}),
-          ...(s.source ? { source: s.source } : {}),
-          ...(s.title ? { title: s.title } : {}),
-        });
-        lastAddedOrMatchedIdx = nextSlides.length - 1;
+        nextSlides.push(formatSlideEntry(s));
+        focusIdx = nextSlides.length - 1;
       }
+    }
+
+    if (addedToFront.length > 0) {
+      nextSlides.unshift(...addedToFront);
+      focusIdx = 0;
     }
 
     const nextData: VisualGalleryData = {
       ...target.data,
-      activeIndex: Math.max(0, lastAddedOrMatchedIdx),
+      activeIndex: Math.max(0, Math.min(focusIdx, nextSlides.length - 1)),
       slides: nextSlides,
     };
     const replacement = ["```visual-gallery", JSON.stringify(nextData, null, 2), "```"];
@@ -841,21 +853,19 @@ export function mergeSlideIntoAdjacentImageOrGallery(
     };
   }
 
-  const slides: GallerySlide[] = [target.slide];
+  const appendedSlides: GallerySlide[] = [];
   const existingKeys = new Set([normalizeKey(target.slide.url)]);
   for (const s of newSlides) {
     if (!s.url?.trim()) continue;
     const key = normalizeKey(s.url);
     if (existingKeys.has(key)) continue;
     existingKeys.add(key);
-    slides.push({
-      url: s.url.trim(),
-      ...(s.thumbnailUrl && s.thumbnailUrl !== s.url ? { thumbnailUrl: s.thumbnailUrl } : {}),
-      ...(s.sourcePageUrl ? { sourcePageUrl: s.sourcePageUrl } : {}),
-      ...(s.source ? { source: s.source } : {}),
-      ...(s.title ? { title: s.title } : {}),
-    });
+    appendedSlides.push(formatSlideEntry(s));
   }
+
+  const slides: GallerySlide[] = insertAtFront
+    ? [...appendedSlides, target.slide]
+    : [target.slide, ...appendedSlides];
 
   const headingAbove = findNearestHeadingAbove(lines, target.startLine);
   const concept =
@@ -868,7 +878,7 @@ export function mergeSlideIntoAdjacentImageOrGallery(
     concept,
     ...(target.caption ? { caption: target.caption } : {}),
     widthPx: target.widthPx ?? opts?.defaultWidthPx ?? 420,
-    activeIndex: slides.length - 1,
+    activeIndex: insertAtFront ? 0 : Math.max(0, slides.length - 1),
     includeSourceLinks: true,
     slides,
   };

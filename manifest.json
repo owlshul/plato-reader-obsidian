@@ -1,7 +1,7 @@
 {
   "id": "plato-reader",
   "name": "PlatoReader",
-  "version": "2.2.4",
+  "version": "2.2.5",
   "minAppVersion": "1.5.0",
   "description": "Unified reading, visual research & Google AI Mode companion for Obsidian: Explain with context, search Google Images/Wikimedia, scan notes for visuals, and capture clean Markdown notes.",
   "author": "Anshul",

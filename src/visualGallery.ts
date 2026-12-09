@@ -1,4 +1,4 @@
-import { Modal, Notice, TFile, requestUrl, type App, type MarkdownPostProcessorContext } from "obsidian";
+import { MarkdownRenderChild, Modal, Notice, TFile, requestUrl, type App, type MarkdownPostProcessorContext } from "obsidian";
 import { formatSingleImageQuote, mergeSlideIntoAdjacentImageOrGallery } from "./visualInserter";
 import { extractDroppedImageCandidates } from "./visualQueryHelpers";
 import type { GallerySlide, VisualGalleryData } from "./visualTypes";
@@ -319,8 +319,9 @@ export function hasImageInDataTransfer(dt: DataTransfer | null, allowPlainText =
     }
   }
   const types = Array.from(dt.types || []);
-  if (types.includes("text/html") || types.includes("text/uri-list")) return true;
-  if (allowPlainText && types.includes("text/plain")) return true;
+  if (types.some((t) => /^obsidian/i.test(t))) return false;
+  if (types.some((t) => /html|uri-list|files|public\.url|moz-url|image/i.test(t))) return true;
+  if (allowPlainText && types.length > 0) return true;
   return false;
 }
 
@@ -500,58 +501,107 @@ export function renderVisualGalleryBlock(
 
   const stage = card.createDiv({ cls: "vni-gallery-stage" });
 
-  stage.createDiv({ cls: "vni-gallery-drop-hint", text: "Drop to add slide" });
+  const dropOverlay = stage.createDiv({ cls: "vni-gallery-drop-overlay" });
+  const frontHalf = dropOverlay.createDiv({ cls: "vni-gallery-drop-half is-front" });
+  frontHalf.createDiv({ cls: "vni-gallery-drop-plus", text: "+" });
+  frontHalf.createDiv({ cls: "vni-gallery-drop-label", text: "Add to Front" });
+  const backHalf = dropOverlay.createDiv({ cls: "vni-gallery-drop-half is-back" });
+  backHalf.createDiv({ cls: "vni-gallery-drop-plus", text: "+" });
+  backHalf.createDiv({ cls: "vni-gallery-drop-label", text: "Add Behind" });
 
-  card.addEventListener("dragenter", (e: DragEvent) => {
-    if (!hasImageInDataTransfer(e.dataTransfer, true)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    stage.addClass("is-drop-target");
-  });
+  const computeDropSide = (e: DragEvent): "front" | "back" => {
+    const rect = stage.getBoundingClientRect();
+    return e.clientX < rect.left + rect.width / 2 ? "front" : "back";
+  };
 
-  card.addEventListener("dragover", (e: DragEvent) => {
-    if (!hasImageInDataTransfer(e.dataTransfer, true)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
-    stage.addClass("is-drop-target");
-  });
-
-  card.addEventListener("dragleave", (e: DragEvent) => {
-    const related = e.relatedTarget as Node | null;
-    if (related && card.contains(related)) return;
+  const clearDropOverlay = () => {
     stage.removeClass("is-drop-target");
-  });
+    frontHalf.removeClass("is-active");
+    backHalf.removeClass("is-active");
+  };
 
-  card.addEventListener("drop", async (e: DragEvent) => {
-    if (!hasImageInDataTransfer(e.dataTransfer, true)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    stage.removeClass("is-drop-target");
+  const updateDropOverlay = (e: DragEvent) => {
+    const side = computeDropSide(e);
+    stage.addClass("is-drop-target");
+    frontHalf.toggleClass("is-active", side === "front");
+    backHalf.toggleClass("is-active", side === "back");
+  };
 
-    const droppedSlides = await resolveDroppedSlidesFromDataTransfer(
-      app,
-      ctx.sourcePath,
-      e.dataTransfer,
-      true,
-    );
-    if (droppedSlides.length === 0) return;
+  el.addEventListener(
+    "dragenter",
+    (e: DragEvent) => {
+      if (!hasImageInDataTransfer(e.dataTransfer, true)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      updateDropOverlay(e);
+    },
+    true,
+  );
 
-    let nextTotal = gallery.slides.length;
-    const ok = await replaceCodeBlockLines(app, el, ctx, (blockLines) => {
-      const merged = mergeSlideIntoAdjacentImageOrGallery(
-        blockLines.join("\n"),
-        0,
-        droppedSlides,
+  el.addEventListener(
+    "dragover",
+    (e: DragEvent) => {
+      if (!hasImageInDataTransfer(e.dataTransfer, true)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      updateDropOverlay(e);
+    },
+    true,
+  );
+
+  el.addEventListener(
+    "dragleave",
+    (e: DragEvent) => {
+      const related = e.relatedTarget as Node | null;
+      if (related && el.contains(related)) return;
+      clearDropOverlay();
+    },
+    true,
+  );
+
+  window.addEventListener("dragend", clearDropOverlay, { passive: true });
+  const lifecycle = new MarkdownRenderChild(el);
+  lifecycle.onunload = () => window.removeEventListener("dragend", clearDropOverlay);
+  ctx.addChild(lifecycle);
+
+  el.addEventListener(
+    "drop",
+    async (e: DragEvent) => {
+      if (!hasImageInDataTransfer(e.dataTransfer, true)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const side = computeDropSide(e);
+      clearDropOverlay();
+
+      const droppedSlides = await resolveDroppedSlidesFromDataTransfer(
+        app,
+        ctx.sourcePath,
+        e.dataTransfer,
+        true,
       );
-      if (!merged.merged) return null;
-      nextTotal = merged.totalSlides ?? nextTotal;
-      return merged.content.split(/\r?\n/);
-    });
-    if (ok) {
-      new Notice(`Added slide to "${gallery.concept}" (${nextTotal} slides).`);
-    }
-  });
+      if (droppedSlides.length === 0) return;
+
+      let nextTotal = gallery.slides.length;
+      const ok = await replaceCodeBlockLines(app, el, ctx, (blockLines) => {
+        const merged = mergeSlideIntoAdjacentImageOrGallery(
+          blockLines.join("\n"),
+          0,
+          droppedSlides,
+          { position: side },
+        );
+        if (!merged.merged) return null;
+        nextTotal = merged.totalSlides ?? nextTotal;
+        return merged.content.split(/\r?\n/);
+      });
+      if (ok) {
+        new Notice(
+          `Added slide to ${side === "front" ? "front of" : "end of"} "${gallery.concept}" (${nextTotal} slides).`,
+        );
+      }
+    },
+    true,
+  );
 
   const deleteBtn = stage.createEl("button", {
     cls: "vni-gallery-delete-btn",
