@@ -282,6 +282,8 @@ export default class PlatoReaderPlugin extends Plugin {
           this.settings.visualAiModePromptTags = tags;
           await this.saveSettings();
         },
+        onTranscribeAudio: (audioBytes, mimeType) =>
+          this.aiService.transcribeAudio(audioBytes, mimeType, this.settings),
       });
     });
 

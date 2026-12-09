@@ -31,9 +31,56 @@ export type HttpRequester = (params: {
   url: string;
   method: "GET" | "POST";
   headers?: Record<string, string>;
-  body?: string;
+  body?: string | ArrayBuffer;
   signal?: AbortSignal;
 }) => Promise<HttpResponseData>;
+
+export function buildMultipartAudioBody(
+  boundary: string,
+  fields: Record<string, string>,
+  audioBytes: ArrayBuffer,
+  fileName: string,
+  mimeType: string,
+): ArrayBuffer {
+  const encoder = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+
+  for (const [key, val] of Object.entries(fields)) {
+    chunks.push(
+      encoder.encode(
+        `--${boundary}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${val}\r\n`,
+      ),
+    );
+  }
+
+  chunks.push(
+    encoder.encode(
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${fileName}"\r\nContent-Type: ${mimeType}\r\n\r\n`,
+    ),
+  );
+  chunks.push(new Uint8Array(audioBytes));
+  chunks.push(encoder.encode(`\r\n--${boundary}--\r\n`));
+
+  const totalLen = chunks.reduce((sum, c) => sum + c.byteLength, 0);
+  const out = new Uint8Array(totalLen);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out.buffer;
+}
+
+function arrayBufferToBase64Chunked(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 8192;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
 
 export interface OrderedModelCandidate {
   provider: AIProvider;
@@ -624,6 +671,100 @@ export class PlatoAIService {
     };
     models.sort((a, b) => prio(a.id) - prio(b.id) || a.name.localeCompare(b.name));
     return models;
+  }
+
+  async transcribeAudio(
+    audioBytes: ArrayBuffer,
+    mimeType: string,
+    settings: PlatoReaderSettings,
+  ): Promise<string> {
+    const cleanMime = (mimeType || "audio/webm").split(";")[0].trim() || "audio/webm";
+    const ext = cleanMime.includes("mp4") || cleanMime.includes("m4a")
+      ? "m4a"
+      : cleanMime.includes("ogg")
+        ? "ogg"
+        : cleanMime.includes("wav")
+          ? "wav"
+          : "webm";
+
+    const groqKey = settings.apiKeys.groq?.trim();
+    const openAiKey = settings.apiKeys.openai?.trim();
+    const geminiKey = settings.apiKeys.gemini?.trim();
+
+    if (groqKey || openAiKey) {
+      const useGroq = Boolean(groqKey);
+      const url = useGroq
+        ? "https://api.groq.com/openai/v1/audio/transcriptions"
+        : "https://api.openai.com/openai/v1/audio/transcriptions";
+      const apiKey = (useGroq ? groqKey : openAiKey)!;
+      const model = useGroq ? "whisper-large-v3-turbo" : "whisper-1";
+      const boundary = `----PlatoAudio${Date.now().toString(36)}`;
+      const body = buildMultipartAudioBody(
+        boundary,
+        { model, response_format: "json" },
+        audioBytes,
+        `speech.${ext}`,
+        cleanMime,
+      );
+      const res = await this.requester({
+        url,
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": `multipart/form-data; boundary=${boundary}`,
+        },
+        body,
+      });
+      const data = this.parseJsonObject(res);
+      if (res.status < 200 || res.status >= 300) {
+        throw new Error(
+          this.extractApiErrorMessage(data) ?? `Voice transcription failed (HTTP ${res.status}).`,
+        );
+      }
+      const txt = typeof data?.text === "string" ? data.text.trim() : "";
+      if (txt) return txt;
+      throw new Error("Could not detect clear speech.");
+    }
+
+    if (geminiKey) {
+      const b64 = arrayBufferToBase64Chunked(audioBytes);
+      const res = await this.requester({
+        url: `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                {
+                  text: "Transcribe this spoken audio verbatim as clean plain text. Return only the spoken words with no preamble or quotes.",
+                },
+                {
+                  inlineData: {
+                    mimeType: cleanMime,
+                    data: b64,
+                  },
+                },
+              ],
+            },
+          ],
+          generationConfig: { temperature: 0 },
+        }),
+      });
+      const data = this.parseJsonObject(res);
+      if (res.status < 200 || res.status >= 300) {
+        throw new Error(
+          this.extractApiErrorMessage(data) ?? `Gemini voice transcription failed (HTTP ${res.status}).`,
+        );
+      }
+      const candidates = Array.isArray(data?.candidates) ? data.candidates : [];
+      const parts = (candidates[0] as { content?: { parts?: Array<{ text?: string }> } })?.content?.parts ?? [];
+      const text = parts.map((p) => p.text ?? "").join("").trim();
+      if (text) return text;
+      throw new Error("Could not detect clear speech.");
+    }
+
+    throw new Error("Add a Groq, Gemini, or OpenAI key in PlatoReader Settings to use voice input.");
   }
 
   private parseJsonObject(res: HttpResponseData): Record<string, unknown> | null {

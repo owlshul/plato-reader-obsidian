@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PlatoAIService, renderPromptTemplate, resolveActivePrompts } from "../src/aiService.ts";
+import { PlatoAIService, buildMultipartAudioBody, renderPromptTemplate, resolveActivePrompts } from "../src/aiService.ts";
 import {
   extractNoteContext,
   findSelectionOffsetsInMarkdown,
@@ -509,4 +509,21 @@ test("drop helpers parse image drops and merge into adjacent carousels cleanly",
     prepended.content.indexOf("https://example.com/chart0.png") <
       prepended.content.indexOf("https://example.com/chart1.png"),
   );
+});
+
+test("buildMultipartAudioBody formats audio upload payload cleanly", () => {
+  const bytes = new Uint8Array([1, 2, 3, 4]).buffer;
+  const payload = buildMultipartAudioBody(
+    "----TestBoundary",
+    { model: "whisper-large-v3-turbo" },
+    bytes,
+    "speech.webm",
+    "audio/webm",
+  );
+  const text = new TextDecoder().decode(new Uint8Array(payload));
+  assert.ok(text.includes("----TestBoundary"));
+  assert.ok(text.includes('name="model"'));
+  assert.ok(text.includes("whisper-large-v3-turbo"));
+  assert.ok(text.includes('filename="speech.webm"'));
+  assert.ok(text.includes("Content-Type: audio/webm"));
 });
