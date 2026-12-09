@@ -733,6 +733,14 @@ export function renderVisualGalleryBlock(
     cls: "vni-gallery-action-btn",
     attr: { title: "Replace slideshow with this single plain Markdown image", type: "button" },
   });
+  let removeSlideBtn: HTMLButtonElement | null = null;
+  if (total > 1) {
+    removeSlideBtn = actionGroup.createEl("button", {
+      text: "Remove Slide",
+      cls: "vni-gallery-action-btn is-danger",
+      attr: { title: "Remove only this image from carousel", type: "button" },
+    });
+  }
 
   const captionBox = card.createDiv({ cls: "vni-gallery-caption" });
 
@@ -881,11 +889,10 @@ export function renderVisualGalleryBlock(
     }
   });
 
-  pinSingleBtn.addEventListener("click", async () => {
-    const slide = gallery.slides[currentIdx];
+  const buildSingleImageLines = (slide: GallerySlide) => {
     const isRemote = /^https?:\/\//i.test(slide.url);
     const chosenCaption = slide.title?.trim() || gallery.caption?.trim();
-    const quoteLines = formatSingleImageQuote({
+    return formatSingleImageQuote({
       concept: gallery.concept,
       imageUrl: isRemote ? slide.url : undefined,
       vaultImagePath: isRemote ? undefined : slide.url,
@@ -895,9 +902,45 @@ export function renderVisualGalleryBlock(
       sourcePageUrl: slide.sourcePageUrl || (isRemote ? slide.url : undefined),
       includeSourceLinks: gallery.includeSourceLinks,
     });
+  };
+
+  pinSingleBtn.addEventListener("click", async () => {
+    const slide = gallery.slides[currentIdx];
+    const quoteLines = buildSingleImageLines(slide);
     const ok = await replaceCodeBlockLines(app, el, ctx, () => quoteLines);
     if (ok) {
       new Notice(`Kept slide ${currentIdx + 1} as a single Markdown image.`);
+    }
+  });
+
+  removeSlideBtn?.addEventListener("click", async () => {
+    if (gallery.slides.length <= 1) return;
+    const removedNum = currentIdx + 1;
+    const remaining = gallery.slides.filter((_, idx) => idx !== currentIdx);
+
+    if (remaining.length === 1) {
+      const quoteLines = buildSingleImageLines(remaining[0]);
+      const ok = await replaceCodeBlockLines(app, el, ctx, () => quoteLines);
+      if (ok) {
+        new Notice(`Removed slide ${removedNum} (1 image left).`);
+      }
+      return;
+    }
+
+    const nextIdx = Math.min(currentIdx, remaining.length - 1);
+    const nextData: VisualGalleryData = {
+      ...gallery,
+      widthPx: currentWidth,
+      activeIndex: nextIdx,
+      slides: remaining,
+    };
+    const ok = await replaceCodeBlockLines(app, el, ctx, () => [
+      "```visual-gallery",
+      JSON.stringify(nextData, null, 2),
+      "```",
+    ]);
+    if (ok) {
+      new Notice(`Removed slide ${removedNum} (${remaining.length} remaining).`);
     }
   });
 
