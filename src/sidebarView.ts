@@ -392,83 +392,339 @@ function extractCarouselSectionsFromRoot(root) {
 
 async function extractCarouselSectionsWithProbe(root) {
   const sections = extractCarouselSectionsFromRoot(root);
+  if (!sections.length) return [];
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  let probeCount = 0;
+  const viewerSel = '[role="dialog"], [aria-modal="true"], [jsname="CGzTbd"], #Sva75c, #islsp';
 
-  for (const sec of sections) {
-    let secProbes = 0;
+  const isElemVisible = (el) => {
+    if (!el || !el.isConnected) return false;
+    const cs = window.getComputedStyle(el);
+    if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity || "1") < 0.05) return false;
+    const r = el.getBoundingClientRect();
+    return r.width >= 10 && r.height >= 10;
+  };
+
+  const findViewerPanel = (beforeImgEls) => {
+    const candidates = Array.from(document.querySelectorAll(viewerSel));
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      const el = candidates[i];
+      if (!isElemVisible(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width >= 140 && r.height >= 120) return el;
+    }
+    if (beforeImgEls) {
+      const imgs = Array.from(document.querySelectorAll("img"));
+      for (const im of imgs) {
+        if (beforeImgEls.has(im) || !isElemVisible(im)) continue;
+        const r = im.getBoundingClientRect();
+        if (r.width >= 180 && r.height >= 140) {
+          return im.closest('[role="region"], article, section, main') || im.parentElement?.parentElement || document.body;
+        }
+      }
+    }
+    return null;
+  };
+
+  const normKey = (u) => {
+    if (!u) return "";
+    return u.split("#")[0].replace(/[?&](?:w|h|sz|s)=\\d+/gi, "").trim();
+  };
+
+  const inspectViewerSlide = (panel, beforeSrcs) => {
+    const scope = panel || document.body;
+    const imgs = Array.from(scope.querySelectorAll("img"));
+    const vw = window.innerWidth || 1000;
+    const vh = window.innerHeight || 800;
+
+    let bestHdImg = null;
+    let bestHdUrl = "";
+    let bestHdScore = -1;
+    let bestPreviewImg = null;
+    let bestPreviewUrl = "";
+    let bestPreviewScore = -1;
+
+    for (const ci of imgs) {
+      if (!isElemVisible(ci)) continue;
+      const r = ci.getBoundingClientRect();
+      if (r.width < 120 || r.height < 90) continue;
+      const inView = r.right > 24 && r.left < vw - 24 && r.bottom > 24 && r.top < vh - 24;
+      if (!inView && scope === document.body) continue;
+
+      const u = ci.currentSrc || ci.src || "";
+      if (!u || /favicon|gstatic\\.com\\/images\\/branding|avatar/i.test(u)) continue;
+      if (scope === document.body && beforeSrcs && beforeSrcs.has(u)) continue;
+
+      const visW = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
+      const visH = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+      const area = (ci.naturalWidth || r.width) * (ci.naturalHeight || r.height);
+      const score = (inView ? 10000000 : 0) + visW * visH * 10 + area;
+
+      if (score > bestPreviewScore) {
+        bestPreviewScore = score;
+        bestPreviewImg = ci;
+        bestPreviewUrl = u;
+      }
+      if (!isBadOrCroppedUrl(u) && score > bestHdScore) {
+        bestHdScore = score;
+        bestHdImg = ci;
+        bestHdUrl = u;
+      }
+    }
+
+    const activeImg = bestHdImg || bestPreviewImg;
+    const resolved = activeImg ? resolveImgHdInfo(activeImg) : { imageUrl: "", thumbUrl: "", sourcePageUrl: "", title: "" };
+    let imageUrl = bestHdUrl || (!isBadOrCroppedUrl(resolved.imageUrl) ? resolved.imageUrl : "") || resolved.imageUrl || "";
+    let sourcePageUrl = resolved.sourcePageUrl || "";
+    let title = resolved.title || (activeImg ? (activeImg.getAttribute("alt") || "").replace(/\\s+/g, " ").trim() : "");
+
+    const slideScope = (activeImg && activeImg.closest('[role="listitem"], [aria-roledescription="slide"], figure, c-wiz')) || scope;
+    const scanScopes = slideScope !== scope ? [slideScope, scope] : [scope];
+    for (const sc of scanScopes) {
+      const links = Array.from(sc.querySelectorAll("a[href]"));
+      for (const a of links) {
+        if (!isElemVisible(a) && sc === scope) continue;
+        const h = a.href || "";
+        if (!h) continue;
+        try {
+          const p = new URL(h);
+          const iu = p.searchParams.get("imgurl");
+          if (iu && !isBadOrCroppedUrl(iu) && (!imageUrl || isBadOrCroppedUrl(imageUrl))) imageUrl = iu;
+          if (!sourcePageUrl) {
+            const ref = p.searchParams.get("imgrefurl");
+            if (ref && /^https?:\\/\\//i.test(ref)) sourcePageUrl = ref;
+            if (p.pathname === "/url") {
+              const u = p.searchParams.get("url") || p.searchParams.get("q");
+              if (u && /^https?:\\/\\//i.test(u) && !/google\\.|gstatic\\./i.test(u)) sourcePageUrl = u;
+            }
+          }
+        } catch {}
+        if (!sourcePageUrl && /^https?:\\/\\//i.test(h) && !/google\\.|gstatic\\./i.test(h)) {
+          sourcePageUrl = h;
+        }
+      }
+      if (!title) {
+        const heading = sc.querySelector('h1, h2, h3, [role="heading"], a[href] span');
+        const t = heading ? (heading.innerText || "").replace(/\\s+/g, " ").trim() : "";
+        if (t && t.length >= 3 && t.length <= 160 && !/^(?:visit|open|copy|share|close|next|previous|image)$/i.test(t)) {
+          title = t;
+        }
+      }
+    }
+
+    const previewUrl = bestPreviewUrl || resolved.thumbUrl || "";
+    const sig = (bestHdUrl || (!isBadOrCroppedUrl(imageUrl) ? imageUrl : "") || previewUrl) + "|" + (title || "");
+    return {
+      imageUrl: imageUrl || previewUrl || "",
+      thumbUrl: previewUrl || imageUrl || "",
+      sourcePageUrl,
+      title,
+      previewUrl,
+      isHd: Boolean(imageUrl && !isBadOrCroppedUrl(imageUrl)),
+      sig,
+    };
+  };
+
+  const findNextButton = (panel) => {
+    const nextSel = [
+      'button[aria-label*="Next" i]',
+      '[role="button"][aria-label*="Next" i]',
+      'button[title*="Next" i]',
+      '[aria-label*="Next image" i]',
+      '[aria-label*="Next result" i]',
+      '[aria-label*="Next slide" i]',
+    ].join(", ");
+    const scopes = panel && panel !== document.body ? [panel, document] : [document];
+    for (let si = 0; si < scopes.length; si++) {
+      const sc = scopes[si];
+      const btns = Array.from(sc.querySelectorAll(nextSel));
+      for (const b of btns) {
+        if (!isElemVisible(b)) continue;
+        if (b.disabled || b.getAttribute("aria-disabled") === "true") continue;
+        if (si === 1 && root && root.contains(b)) {
+          const cs = window.getComputedStyle(b);
+          if (cs.position !== "fixed") continue;
+        }
+        const label = ((b.getAttribute("aria-label") || "") + " " + (b.getAttribute("title") || "")).toLowerCase();
+        if (/prev|previous|back|close/.test(label)) continue;
+        return b;
+      }
+    }
+    return null;
+  };
+
+  const closeViewer = async () => {
+    const closeSel = [
+      '[role="dialog"] button[aria-label*="Close" i]',
+      '[role="dialog"] button[aria-label*="Back" i]',
+      '[aria-modal="true"] button[aria-label*="Close" i]',
+      '[aria-modal="true"] button[aria-label*="Back" i]',
+      'button[aria-label*="Close" i]',
+      '[role="button"][aria-label*="Close" i]',
+    ].join(", ");
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const closeBtns = Array.from(document.querySelectorAll(closeSel));
+      for (const cb of closeBtns) {
+        if (isElemVisible(cb) && typeof cb.click === "function") cb.click();
+      }
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+      for (let t = 0; t < 6; t++) {
+        await sleep(55);
+        if (!findViewerPanel(null)) return;
+      }
+    }
+  };
+
+  const triggerArrowRight = (panel) => {
+    const target = (panel && panel !== document.body ? panel : null) || document.activeElement || document.body;
+    const ev = { key: "ArrowRight", code: "ArrowRight", keyCode: 39, which: 39, bubbles: true, cancelable: true };
+    target.dispatchEvent(new KeyboardEvent("keydown", ev));
+    target.dispatchEvent(new KeyboardEvent("keyup", ev));
+    document.dispatchEvent(new KeyboardEvent("keydown", ev));
+  };
+
+  for (let sIdx = 0; sIdx < sections.length; sIdx++) {
+    const sec = sections[sIdx];
+    const nextSec = sIdx + 1 < sections.length ? sections[sIdx + 1] : null;
+    const nextSecUrls = new Set();
+    const nextSecTitles = new Set();
+    if (nextSec) {
+      for (const ni of nextSec.images) {
+        if (ni.imageUrl) nextSecUrls.add(normKey(ni.imageUrl));
+        if (ni.thumbUrl) nextSecUrls.add(normKey(ni.thumbUrl));
+        if (ni.title && ni.title.length >= 6) nextSecTitles.add(ni.title.toLowerCase());
+      }
+    }
+
+    let clickTarget = null;
     for (const item of sec.images) {
-      if (probeCount >= 12 || secProbes >= 3) break;
-      if (!isBadOrCroppedUrl(item.imageUrl)) continue;
       const imgEl = item._imgEl;
-      if (!imgEl) continue;
-
+      if (!imgEl || !imgEl.isConnected) continue;
       const interactiveParent = imgEl.closest('[jsaction], [role="button"], a[href*="/imgres"], a[href^="#"], button, [tabindex]');
       const plainAnchor = imgEl.closest("a[href]");
-      if (plainAnchor && !interactiveParent) {
-        // Avoid navigating the webview to external article pages during automated extraction
+      if (plainAnchor && !interactiveParent) continue;
+      const candidate = interactiveParent || imgEl;
+      if (candidate && typeof candidate.click === "function") {
+        clickTarget = candidate;
+        break;
+      }
+    }
+    if (!clickTarget) continue;
+
+    try {
+      const beforeImgEls = new Set(Array.from(document.querySelectorAll("img")));
+      const beforeSrcs = new Set(
+        Array.from(beforeImgEls)
+          .map((i) => i.currentSrc || i.src || "")
+          .filter((u) => /^https?:/i.test(u))
+      );
+
+      if (typeof clickTarget.scrollIntoView === "function") {
+        clickTarget.scrollIntoView({ block: "center", inline: "nearest" });
+        await sleep(45);
+      }
+      clickTarget.click();
+
+      let panel = null;
+      let firstSlide = null;
+      for (let tick = 0; tick < 10; tick++) {
+        await sleep(75);
+        panel = findViewerPanel(beforeImgEls);
+        if (!panel) continue;
+        firstSlide = inspectViewerSlide(panel, beforeSrcs);
+        if (firstSlide.isHd) break;
+      }
+
+      if (!panel) {
+        await closeViewer();
         continue;
       }
-      const clickTarget = interactiveParent || imgEl;
-      if (!clickTarget || typeof clickTarget.click !== "function") continue;
 
-      probeCount++;
-      secProbes++;
-      try {
-        const beforeSrcs = new Set(
-          Array.from(document.querySelectorAll("img"))
-            .map((i) => i.currentSrc || i.src || "")
-            .filter((u) => /^https?:/i.test(u))
-        );
-        clickTarget.click();
+      const walked = [];
+      const seenKeys = new Set();
+      let lastSig = "";
+      const maxSlides = Math.min(12, Math.max(sec.images.length + 4, 8));
 
-        let bestUrl = "";
-        let visitHref = item.sourcePageUrl || "";
-        for (let tick = 0; tick < 6; tick++) {
-          await sleep(70);
-          const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"], [jsname="CGzTbd"], #Sva75c, #islsp'));
-          const panel = dialogs[dialogs.length - 1] || document.body;
-          const candImgs = Array.from(panel.querySelectorAll("img"));
-          let bestArea = 0;
-          for (const ci of candImgs) {
-            const r = ci.getBoundingClientRect();
-            if (r.width < 130 || r.height < 100) continue;
-            const u = ci.currentSrc || ci.src || "";
-            if (isBadOrCroppedUrl(u)) continue;
-            if (panel === document.body && beforeSrcs.has(u)) continue;
-            const area = (ci.naturalWidth || r.width) * (ci.naturalHeight || r.height);
-            if (area >= bestArea) { bestArea = area; bestUrl = u; }
+      for (let step = 0; step < maxSlides; step++) {
+        let curSlide = null;
+        if (step === 0) {
+          curSlide = firstSlide || inspectViewerSlide(panel, beforeSrcs);
+        } else {
+          const curPanel = findViewerPanel(beforeImgEls);
+          if (!curPanel) break;
+          const nextBtn = findNextButton(curPanel);
+          if (nextBtn) {
+            nextBtn.click();
+          } else {
+            triggerArrowRight(curPanel);
           }
-          const links = Array.from(panel.querySelectorAll("a[href]"));
-          for (const a of links) {
-            const h = a.href || "";
-            try {
-              const p = new URL(h);
-              const iu = p.searchParams.get("imgurl");
-              if (iu && !isBadOrCroppedUrl(iu) && !bestUrl) bestUrl = iu;
-              if (p.pathname === "/url" && !visitHref) {
-                const u = p.searchParams.get("url") || p.searchParams.get("q");
-                if (u && !/google\\.|gstatic\\./i.test(u)) visitHref = u;
-              }
-            } catch {}
-            if (/^https?:\\/\\//i.test(h) && !/google\\.|gstatic\\./i.test(h) && !visitHref) visitHref = h;
+
+          let transitioned = false;
+          for (let tick = 0; tick < 11; tick++) {
+            await sleep(75);
+            const activePanel = findViewerPanel(beforeImgEls);
+            if (!activePanel) break;
+            const probe = inspectViewerSlide(activePanel, beforeSrcs);
+            if ((probe.imageUrl || probe.previewUrl) && probe.sig !== lastSig) {
+              transitioned = true;
+              curSlide = probe;
+              if (probe.isHd) break;
+            }
           }
-          if (bestUrl) break;
+          if (!transitioned || !curSlide) break;
         }
 
-        if (bestUrl) item.imageUrl = bestUrl;
-        if (visitHref && !item.sourcePageUrl) item.sourcePageUrl = visitHref;
+        const key = normKey(curSlide.imageUrl || curSlide.previewUrl);
+        if (step >= 2 && key && seenKeys.has(key)) break;
 
-        const closeBtns = Array.from(
-          document.querySelectorAll('[role="dialog"] button[aria-label*="Close" i], [role="dialog"] button[aria-label*="Back" i], button[aria-label*="Close" i], [role="button"][aria-label*="Close" i]')
-        );
-        for (const cb of closeBtns) {
-          if (typeof cb.click === "function") cb.click();
+        if (nextSec && (step >= Math.max(sec.images.length, 2) || (sec.images.length <= 1 && step >= 1))) {
+          const hitNextUrl = (curSlide.imageUrl && nextSecUrls.has(normKey(curSlide.imageUrl)))
+            || (curSlide.thumbUrl && nextSecUrls.has(normKey(curSlide.thumbUrl)));
+          const hitNextTitle = curSlide.title && nextSecTitles.has(curSlide.title.toLowerCase());
+          if (hitNextUrl || hitNextTitle) break;
         }
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
-        await sleep(140);
-      } catch {}
-    }
+
+        if (curSlide.imageUrl || curSlide.thumbUrl) {
+          const fallbackOrig = sec.images[step];
+          const finalUrl = !isBadOrCroppedUrl(curSlide.imageUrl)
+            ? curSlide.imageUrl
+            : (fallbackOrig && !isBadOrCroppedUrl(fallbackOrig.imageUrl) ? fallbackOrig.imageUrl : curSlide.imageUrl);
+          const finalThumb = curSlide.thumbUrl || (fallbackOrig ? fallbackOrig.thumbUrl : "") || finalUrl;
+          const finalSource = curSlide.sourcePageUrl || (fallbackOrig ? fallbackOrig.sourcePageUrl : "") || "";
+          const finalTitle = curSlide.title || (fallbackOrig ? fallbackOrig.title : "") || sec.sectionTitle;
+
+          if (key) seenKeys.add(key);
+          walked.push({
+            imageUrl: finalUrl,
+            thumbUrl: finalThumb,
+            sourcePageUrl: finalSource,
+            title: finalTitle,
+          });
+          lastSig = curSlide.sig;
+        } else {
+          break;
+        }
+      }
+
+      await closeViewer();
+
+      if (walked.length > 0) {
+        const mergedImgs = [...walked];
+        const walkedKeys = new Set(walked.map((w) => normKey(w.imageUrl || w.thumbUrl)).filter(Boolean));
+        for (const orig of sec.images) {
+          const ok = normKey(orig.imageUrl || orig.thumbUrl);
+          if (!orig.imageUrl || isBadOrCroppedUrl(orig.imageUrl)) continue;
+          if (ok && walkedKeys.has(ok)) continue;
+          if (ok) walkedKeys.add(ok);
+          mergedImgs.push({
+            imageUrl: orig.imageUrl,
+            thumbUrl: orig.thumbUrl,
+            sourcePageUrl: orig.sourcePageUrl,
+            title: orig.title,
+          });
+        }
+        sec.images = mergedImgs;
+      }
+    } catch {}
   }
 
   return sections.map((sec) => ({
