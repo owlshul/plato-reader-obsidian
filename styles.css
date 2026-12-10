@@ -1982,34 +1982,50 @@
   bottom: 4px;
   width: 22px;
   height: 22px;
+  border-radius: 5px;
   cursor: nwse-resize;
   touch-action: none;
   z-index: 6;
+  opacity: 0;
+  background: rgba(20, 18, 16, 0.36);
+  backdrop-filter: blur(2px);
+  transition: opacity 0.15s ease, background-color 0.15s ease;
 }
 
 .vni-gallery-resize-handle::after {
   content: "";
   position: absolute;
-  right: 3px;
-  bottom: 3px;
-  width: 10px;
-  height: 10px;
-  border-right: 2px solid var(--text-muted);
-  border-bottom: 2px solid var(--text-muted);
-  border-bottom-right-radius: 3px;
-  opacity: 0;
-  transition: opacity 0.15s ease, border-color 0.15s ease;
+  right: 5px;
+  bottom: 5px;
+  width: 9px;
+  height: 9px;
+  border-right: 2px solid rgba(255, 255, 255, 0.92);
+  border-bottom: 2px solid rgba(255, 255, 255, 0.92);
+  border-bottom-right-radius: 2px;
+  transition: border-color 0.15s ease;
 }
 
-.vni-gallery-stage:hover .vni-gallery-resize-handle::after,
-.vni-gallery-stage.is-resizing .vni-gallery-resize-handle::after {
-  opacity: 0.65;
+.vni-gallery-img-frame:hover .vni-gallery-resize-handle,
+.vni-gallery-stage:hover .vni-gallery-resize-handle,
+.vni-gallery-stage.is-resizing .vni-gallery-resize-handle {
+  opacity: 0.82;
+}
+
+.vni-gallery-resize-handle:hover,
+.vni-gallery-stage.is-resizing .vni-gallery-resize-handle {
+  opacity: 1;
+  background: rgba(20, 18, 16, 0.62);
 }
 
 .vni-gallery-resize-handle:hover::after,
 .vni-gallery-stage.is-resizing .vni-gallery-resize-handle::after {
-  opacity: 1;
-  border-color: var(--interactive-accent);
+  border-color: var(--interactive-accent, #e0a36b);
+}
+
+@media (hover: none) {
+  .vni-gallery-resize-handle {
+    opacity: 0.72;
+  }
 }
 
 .vni-gallery-size-badge {
@@ -2034,6 +2050,16 @@
 }
 
 .vni-gallery-img-wrap { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; }
+
+.vni-gallery-img-frame {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  max-height: 100%;
+  line-height: 0;
+}
 
 .vni-gallery-delete-btn {
   position: absolute;
@@ -2070,7 +2096,7 @@
     opacity: 0.84;
   }
 }
-.vni-gallery-img { display: block; margin: 0 auto; border-radius: 6px; max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; cursor: zoom-in; }
+.vni-gallery-img { display: block; margin: 0; border-radius: 6px; max-width: 100%; max-height: var(--vni-stage-inner-h, 277px); width: auto; height: auto; object-fit: contain; cursor: zoom-in; }
 .vni-gallery-broken { padding: 24px 14px; font-size: var(--font-ui-small); color: var(--text-muted); border: 1px dashed var(--background-modifier-border); border-radius: 8px; }
 .vni-gallery-arrow {
   position: absolute;

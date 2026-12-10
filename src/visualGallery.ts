@@ -624,9 +624,12 @@ export function renderVisualGalleryBlock(
   const applyStageSize = (w: number) => {
     const clamped = Math.round(Math.max(220, Math.min(960, w)));
     currentWidth = clamped;
+    const stageH = Math.round(clamped * 0.62);
+    const innerH = Math.max(120, stageH - 8);
     stage.style.width = `${clamped}px`;
     stage.style.maxWidth = "100%";
-    stage.style.height = `${Math.round(clamped * 0.62)}px`;
+    stage.style.height = `${stageH}px`;
+    stage.style.setProperty("--vni-stage-inner-h", `${innerH}px`);
   };
   applyStageSize(currentWidth);
 
@@ -646,11 +649,12 @@ export function renderVisualGalleryBlock(
   };
 
   const imgWrap = stage.createDiv({ cls: "vni-gallery-img-wrap" });
+  const imgFrame = imgWrap.createDiv({ cls: "vni-gallery-img-frame" });
 
-  const sizeBadge = stage.createDiv({ cls: "vni-gallery-size-badge" });
-  const cornerHandle = stage.createDiv({
+  const sizeBadge = imgFrame.createDiv({ cls: "vni-gallery-size-badge" });
+  const cornerHandle = imgFrame.createDiv({
     cls: "vni-gallery-resize-handle",
-    attr: { title: "Drag corner to resize", "aria-label": "Resize slideshow" },
+    attr: { title: "Drag image corner to resize", "aria-label": "Resize slideshow" },
   });
 
   cornerHandle.addEventListener("pointerdown", (e: PointerEvent) => {
@@ -750,11 +754,11 @@ export function renderVisualGalleryBlock(
 
   const renderSlide = () => {
     const slide = gallery.slides[currentIdx];
-    imgWrap.empty();
+    imgFrame.querySelectorAll(".vni-gallery-img, .vni-gallery-broken").forEach((n) => n.remove());
 
     const resolvedMain = resolveSlideSrc(app, slide.url);
     const resolvedThumb = slide.thumbnailUrl ? resolveSlideSrc(app, slide.thumbnailUrl) : undefined;
-    const img = imgWrap.createEl("img", {
+    const img = imgFrame.createEl("img", {
       cls: "vni-gallery-img",
       attr: {
         src: resolvedMain,
@@ -765,6 +769,7 @@ export function renderVisualGalleryBlock(
         draggable: "false",
       },
     });
+    imgFrame.insertBefore(img, sizeBadge);
     img.addEventListener("click", () => {
       new ImageZoomModal(app, gallery.slides, gallery.concept, currentIdx, (newIdx) => {
         currentIdx = newIdx;
@@ -777,10 +782,11 @@ export function renderVisualGalleryBlock(
       sourcePageUrl: slide.sourcePageUrl,
       onAllFailed: () => {
         img.remove();
-        const broken = imgWrap.createDiv({ cls: "vni-gallery-broken" });
+        const broken = imgFrame.createDiv({ cls: "vni-gallery-broken" });
         broken.setText(
           "Image couldn't load directly — use Next › or Open site ↗."
         );
+        imgFrame.insertBefore(broken, sizeBadge);
       },
     });
 
