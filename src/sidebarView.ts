@@ -2742,22 +2742,11 @@ export class PlatoSidebarView extends ItemView {
   }
 
   private canUseWebViewerLeaf(): boolean {
-    return hasRegisteredWebViewer(this.app);
+    return Platform.isDesktopApp && hasRegisteredWebViewer(this.app);
   }
 
   private openExternalUrlViaLinkOrWindow(url: string): void {
-    try {
-      const a = document.body.createEl("a", {
-        href: url,
-        cls: "external-link",
-        attr: { target: "_blank", rel: "noopener noreferrer" },
-      });
-      a.style.display = "none";
-      a.click();
-      a.remove();
-    } catch {
-      window.open(url, "_blank", "noopener,noreferrer");
-    }
+    window.open(url, "_blank", "noopener,noreferrer");
   }
 
   private async openUrlInWebViewerOrBrowser(
@@ -2856,12 +2845,13 @@ export class PlatoSidebarView extends ItemView {
         void this.openUrlInWebViewerOrBrowser(url, "split");
       });
     } else {
-      // Real <a class="external-link"> lets Obsidian Mobile's Web viewer external-link handler intercept cleanly when supported
-      actions.createEl("a", {
-        text: shortQuery ? `Open "${shortQuery}" on Google` : "Open on Google",
-        href: url,
-        cls: "mod-cta plato-external-cta external-link",
-        attr: { target: "_blank", rel: "noopener noreferrer" },
+      const openBtn = actions.createEl("button", {
+        text: shortQuery ? `Open "${shortQuery}" in Browser` : "Open in Browser",
+        cls: "mod-cta",
+        attr: { type: "button" },
+      });
+      openBtn.addEventListener("click", () => {
+        this.openExternalUrlViaLinkOrWindow(url);
       });
     }
 
