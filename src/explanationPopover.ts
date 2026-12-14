@@ -1,4 +1,4 @@
-import { App, Component, MarkdownRenderer, Platform } from "obsidian";
+import { App, Component, MarkdownRenderer, Notice, Platform, setIcon } from "obsidian";
 import { SelectionAnchorRect } from "./floatingPill";
 import { AIProvider } from "./types";
 
@@ -107,7 +107,7 @@ export class ExplanationPopover {
     this.closeBtn = document.createElement("button");
     this.closeBtn.type = "button";
     this.closeBtn.className = "plato-popover-close-btn";
-    this.closeBtn.textContent = "✕";
+    setIcon(this.closeBtn, "x");
     this.closeBtn.setAttribute("aria-label", "Close");
     this.closeBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -311,13 +311,11 @@ export class ExplanationPopover {
   }
 
   private updatePinAppearance(): void {
-    if (this.isPinned) {
-      this.pinBtn.textContent = "📍 Pinned";
-      this.pinBtn.classList.add("is-pinned");
-    } else {
-      this.pinBtn.textContent = "📌 Pin";
-      this.pinBtn.classList.remove("is-pinned");
-    }
+    this.pinBtn.empty();
+    const iconSpan = this.pinBtn.createSpan({ cls: "plato-pin-icon" });
+    setIcon(iconSpan, "pin");
+    this.pinBtn.createSpan({ text: this.isPinned ? "Pinned" : "Pin" });
+    this.pinBtn.classList.toggle("is-pinned", this.isPinned);
   }
 
   private updateHeader(title: string, badge?: string): void {
@@ -343,7 +341,7 @@ export class ExplanationPopover {
   private positionNear(anchor?: SelectionAnchorRect): void {
     const { width: vw, height: vh, offsetTop } = this.getViewportBounds();
     const width = Math.min(490, vw - 24);
-    const height = Math.min(Platform.isMobile ? 380 : 360, vh - 24);
+    const height = Math.min(Platform.isMobile ? 430 : 360, vh - 24);
     const margin = 12;
 
     if (!anchor) {
@@ -578,7 +576,7 @@ export class ExplanationPopover {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         replyBox.removeClass("is-pending");
-        replyBox.setText(`⚠️ Could not answer follow-up: ${msg}`);
+        replyBox.setText(`Could not answer follow-up: ${msg}`);
       }
       scrollArea.scrollTop = scrollArea.scrollHeight;
     };
@@ -599,80 +597,182 @@ export class ExplanationPopover {
     const bottomBar = this.bodyEl.createDiv({ cls: "plato-bottom-bar" });
     const btnGroup = bottomBar.createDiv({ cls: "plato-btn-group" });
 
-    const copyBtn = btnGroup.createEl("button", {
-      cls: "plato-action-btn",
-      text: "Copy",
-      attr: { type: "button" },
-    });
-    copyBtn.addEventListener("click", () => {
-      void this.copyText(this.currentExplanationMarkdown);
-      copyBtn.setText("✓ Copied");
-      copyBtn.addClass("is-copied");
-      window.setTimeout(() => {
-        copyBtn.setText("Copy");
-        copyBtn.removeClass("is-copied");
-      }, 1400);
-    });
+    const runCopy = async (onDone?: () => void) => {
+      const ok = await this.copyText(this.currentExplanationMarkdown);
+      if (ok && onDone) onDone();
+    };
 
-    const addNoteBtn = btnGroup.createEl("button", {
-      cls: "plato-action-btn",
-      text: "+ Note",
-      attr: { type: "button", title: "Insert collapsed below selected text" },
-    });
-    addNoteBtn.addEventListener("click", async () => {
-      addNoteBtn.disabled = true;
+    const runAddToNote = async (triggerBtn?: HTMLButtonElement, onDone?: () => void) => {
+      if (triggerBtn) triggerBtn.disabled = true;
       try {
         await this.callbacks.onAddToNote(
           params.selection,
           this.currentExplanationMarkdown,
           this.currentSourcePath,
         );
-        addNoteBtn.setText("✓ Added");
-        addNoteBtn.addClass("is-copied");
-        window.setTimeout(() => {
-          addNoteBtn.setText("+ Note");
-          addNoteBtn.removeClass("is-copied");
-        }, 1600);
+        if (onDone) onDone();
       } finally {
-        addNoteBtn.disabled = false;
+        if (triggerBtn) triggerBtn.disabled = false;
       }
-    });
+    };
 
-    const simplerBtn = btnGroup.createEl("button", {
-      cls: "plato-action-btn",
-      text: "Simpler",
-      attr: { type: "button" },
-    });
-    simplerBtn.addEventListener("click", () => {
-      this.callbacks.onRequestSimpler();
-    });
-
-    const followUpBtn = btnGroup.createEl("button", {
-      cls: "plato-action-btn",
-      text: "Follow-up",
-      attr: { type: "button" },
-    });
-    followUpBtn.addEventListener("click", () => {
+    const toggleDoubtBar = () => {
       const show = doubtBar.style.display === "none";
       doubtBar.style.display = show ? "flex" : "none";
       if (show) {
         doubtInput.focus();
         window.setTimeout(() => this.clampToViewport(), 250);
       }
-    });
+    };
 
-    if (this.callbacks.getModelChoices().length > 1) {
-      const nextModelBtn = btnGroup.createEl("button", {
+    if (Platform.isMobile) {
+      const followUpBtn = btnGroup.createEl("button", {
         cls: "plato-action-btn",
-        text: "Next Model ↻",
-        attr: { type: "button", title: "Re-run using next configured model" },
+        text: "Follow-up",
+        attr: { type: "button" },
       });
-      nextModelBtn.addEventListener("click", () => {
-        this.callbacks.onNextModel();
-      });
-    }
+      followUpBtn.addEventListener("click", toggleDoubtBar);
 
-    if (!Platform.isMobile) {
+      const moreWrap = bottomBar.createDiv({ cls: "plato-more-wrap" });
+      const moreBtn = moreWrap.createEl("button", {
+        cls: "plato-more-btn",
+        attr: {
+          type: "button",
+          title: "More actions",
+          "aria-label": "More actions",
+          "aria-expanded": "false",
+        },
+      });
+      setIcon(moreBtn, "more-vertical");
+
+      const moreMenu = moreWrap.createDiv({ cls: "plato-more-menu" });
+      moreMenu.style.display = "none";
+
+      const closeMenu = () => {
+        moreMenu.style.display = "none";
+        moreBtn.setAttribute("aria-expanded", "false");
+        moreBtn.removeClass("is-active");
+      };
+
+      const addMenuItem = (
+        iconName: string,
+        label: string,
+        onClick: (itemEl: HTMLButtonElement) => void | Promise<void>,
+      ): HTMLButtonElement => {
+        const item = moreMenu.createEl("button", {
+          cls: "plato-more-item",
+          attr: { type: "button" },
+        });
+        const ic = item.createSpan({ cls: "plato-more-item-icon" });
+        setIcon(ic, iconName);
+        item.createSpan({ text: label });
+        item.addEventListener("click", (e) => {
+          e.stopPropagation();
+          void onClick(item);
+        });
+        return item;
+      };
+
+      addMenuItem("copy", "Copy", async () => {
+        await runCopy(() => {
+          closeMenu();
+          new Notice("Copied explanation.");
+        });
+      });
+
+      addMenuItem("file-plus", "+ Note", async (itemEl) => {
+        await runAddToNote(itemEl, () => closeMenu());
+      });
+
+      addMenuItem("sparkles", "Simpler", () => {
+        closeMenu();
+        this.callbacks.onRequestSimpler();
+      });
+
+      if (this.callbacks.getModelChoices().length > 1) {
+        addMenuItem("refresh-cw", "Next Model", () => {
+          closeMenu();
+          this.callbacks.onNextModel();
+        });
+      }
+
+      moreBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const isShowing = moreMenu.style.display !== "none";
+        if (isShowing) {
+          closeMenu();
+        } else {
+          moreMenu.style.display = "flex";
+          moreBtn.setAttribute("aria-expanded", "true");
+          moreBtn.addClass("is-active");
+        }
+      });
+
+      this.bodyEl.addEventListener("click", (e) => {
+        if (moreMenu.style.display !== "none" && !moreWrap.contains(e.target as Node)) {
+          closeMenu();
+        }
+      });
+    } else {
+      const copyBtn = btnGroup.createEl("button", {
+        cls: "plato-action-btn",
+        text: "Copy",
+        attr: { type: "button" },
+      });
+      copyBtn.addEventListener("click", () => {
+        void runCopy(() => {
+          copyBtn.setText("Copied");
+          copyBtn.addClass("is-copied");
+          window.setTimeout(() => {
+            copyBtn.setText("Copy");
+            copyBtn.removeClass("is-copied");
+          }, 1400);
+        });
+      });
+
+      const addNoteBtn = btnGroup.createEl("button", {
+        cls: "plato-action-btn",
+        text: "+ Note",
+        attr: { type: "button", title: "Insert collapsed below selected text" },
+      });
+      addNoteBtn.addEventListener("click", async () => {
+        await runAddToNote(addNoteBtn, () => {
+          addNoteBtn.setText("Added");
+          addNoteBtn.addClass("is-copied");
+          window.setTimeout(() => {
+            addNoteBtn.setText("+ Note");
+            addNoteBtn.removeClass("is-copied");
+          }, 1600);
+        });
+      });
+
+      const simplerBtn = btnGroup.createEl("button", {
+        cls: "plato-action-btn",
+        text: "Simpler",
+        attr: { type: "button" },
+      });
+      simplerBtn.addEventListener("click", () => {
+        this.callbacks.onRequestSimpler();
+      });
+
+      const followUpBtn = btnGroup.createEl("button", {
+        cls: "plato-action-btn",
+        text: "Follow-up",
+        attr: { type: "button" },
+      });
+      followUpBtn.addEventListener("click", toggleDoubtBar);
+
+      if (this.callbacks.getModelChoices().length > 1) {
+        const nextModelBtn = btnGroup.createEl("button", {
+          cls: "plato-action-btn",
+          text: "Next Model",
+          attr: { type: "button", title: "Re-run using next configured model" },
+        });
+        nextModelBtn.addEventListener("click", () => {
+          this.callbacks.onNextModel();
+        });
+      }
+
       bottomBar.createDiv({ cls: "plato-hint-text", text: "Esc to close" });
     }
 
