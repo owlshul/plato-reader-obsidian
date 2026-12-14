@@ -1882,18 +1882,16 @@
 
 .vni-gallery-stage {
   position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 460px;
+  display: block;
+  width: 100%;
   max-width: 100%;
-  height: 285px;
+  height: auto;
   margin: 0 auto;
-  padding: 4px;
-  border-radius: 8px;
+  padding: 2px;
+  border-radius: 10px;
   border: 2px dashed transparent;
   background-color: transparent;
-  touch-action: pan-y;
+  touch-action: pan-x pan-y;
   user-select: none;
   overflow: hidden;
   transition: border-color 0.14s ease, background-color 0.14s ease;
@@ -2049,16 +2047,81 @@
   opacity: 1;
 }
 
-.vni-gallery-img-wrap { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; }
+.vni-gallery-track {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 10px;
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-behavior: smooth;
+  scroll-snap-type: x proximity;
+  -webkit-overflow-scrolling: touch;
+  padding: 4px 2px;
+  scrollbar-width: none;
+}
 
-.vni-gallery-img-frame {
+.vni-gallery-track::-webkit-scrollbar {
+  display: none;
+}
+
+.vni-gallery-track.is-single {
+  justify-content: center;
+}
+
+.vni-gallery-slide {
   position: relative;
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  max-width: 100%;
-  max-height: 100%;
+  height: var(--vni-row-height, 250px);
+  max-width: 90%;
+  border-radius: 10px;
+  scroll-snap-align: start;
   line-height: 0;
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.vni-gallery-track.is-single .vni-gallery-slide {
+  max-width: 100%;
+}
+
+.vni-gallery-slide.is-active {
+  outline: 2px solid var(--interactive-accent, #9e662e);
+  outline-offset: -2px;
+}
+
+.vni-gallery-zoom-btn {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  border: none;
+  background: rgba(20, 18, 16, 0.56);
+  backdrop-filter: blur(2px);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  z-index: 6;
+  transition: opacity 0.14s ease, background-color 0.14s ease;
+}
+
+.vni-gallery-slide:hover .vni-gallery-zoom-btn {
+  opacity: 0.9;
+}
+
+.vni-gallery-zoom-btn:hover {
+  opacity: 1 !important;
+  background: rgba(20, 18, 16, 0.8);
 }
 
 .vni-gallery-delete-btn {
@@ -2096,7 +2159,7 @@
     opacity: 0.84;
   }
 }
-.vni-gallery-img { display: block; margin: 0; border-radius: 6px; max-width: 100%; max-height: var(--vni-stage-inner-h, 277px); width: auto; height: auto; object-fit: contain; cursor: zoom-in; }
+.vni-gallery-img { display: block; margin: 0; border-radius: 10px; height: 100%; max-height: 100%; max-width: 100%; width: auto; object-fit: contain; cursor: pointer; }
 .vni-gallery-broken { padding: 24px 14px; font-size: var(--font-ui-small); color: var(--text-muted); border: 1px dashed var(--background-modifier-border); border-radius: 8px; }
 .vni-gallery-arrow {
   position: absolute;
@@ -2659,8 +2722,8 @@
 }
 
 @media screen and (max-width: 600px) {
-  .vni-gallery-stage {
-    max-height: 68vw;
+  .vni-gallery-slide {
+    max-height: 62vw;
   }
 }
 
@@ -2669,6 +2732,7 @@
   .vni-gallery-controls,
   .vni-gallery-delete-btn,
   .vni-gallery-resize-handle,
+  .vni-gallery-zoom-btn,
   .vni-gallery-size-badge,
   .vni-gallery-drop-overlay {
     display: none !important;
@@ -2676,8 +2740,7 @@
 
   .block-language-visual-gallery,
   .vni-gallery-card,
-  .vni-gallery-stage,
-  .vni-gallery-img-wrap {
+  .vni-gallery-stage {
     display: block !important;
     width: 100% !important;
     max-width: 100% !important;
@@ -2692,11 +2755,27 @@
     print-color-adjust: exact !important;
   }
 
+  .vni-gallery-track {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    justify-content: center !important;
+    gap: 8px !important;
+    overflow: visible !important;
+  }
+
+  .vni-gallery-slide {
+    height: auto !important;
+    max-width: 48% !important;
+    outline: none !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
   .vni-gallery-img {
     display: block !important;
-    margin: 4px auto !important;
+    margin: 0 auto !important;
     max-width: 100% !important;
-    max-height: 360px !important;
+    max-height: 280px !important;
     width: auto !important;
     height: auto !important;
     object-fit: contain !important;

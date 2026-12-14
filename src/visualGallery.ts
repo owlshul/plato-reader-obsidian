@@ -1,4 +1,4 @@
-import { MarkdownRenderChild, Modal, Notice, TFile, requestUrl, type App, type MarkdownPostProcessorContext } from "obsidian";
+import { MarkdownRenderChild, Modal, Notice, TFile, requestUrl, setIcon, type App, type MarkdownPostProcessorContext } from "obsidian";
 import { formatSingleImageQuote, mergeSlideIntoAdjacentImageOrGallery } from "./visualInserter";
 import { extractDroppedImageCandidates } from "./visualQueryHelpers";
 import type { GallerySlide, VisualGalleryData } from "./visualTypes";
@@ -492,7 +492,7 @@ export function renderVisualGalleryBlock(
   // Prevent CodeMirror Live Preview from collapsing the widget while interacting/dragging
   const stopCmLeak = (e: Event) => {
     const target = e.target as HTMLElement | null;
-    if (target?.closest("button, input, a, .vni-gallery-resize-handle")) {
+    if (target?.closest("button, input, a, .vni-gallery-resize-handle, .vni-gallery-slide")) {
       e.stopPropagation();
     }
   };
@@ -621,15 +621,15 @@ export function renderVisualGalleryBlock(
       new Notice("Removed carousel from note.");
     }
   });
-  const applyStageSize = (w: number) => {
+  const applyStageSize = (w: number): number => {
     const clamped = Math.round(Math.max(220, Math.min(960, w)));
     currentWidth = clamped;
-    const stageH = Math.round(clamped * 0.62);
-    const innerH = Math.max(120, stageH - 8);
-    stage.style.width = `${clamped}px`;
+    const rowH = Math.max(125, Math.round(clamped * 0.56));
+    stage.style.width = "100%";
     stage.style.maxWidth = "100%";
-    stage.style.height = `${stageH}px`;
-    stage.style.setProperty("--vni-stage-inner-h", `${innerH}px`);
+    stage.style.height = "auto";
+    stage.style.setProperty("--vni-row-height", `${rowH}px`);
+    return rowH;
   };
   applyStageSize(currentWidth);
 
@@ -648,62 +648,8 @@ export function renderVisualGalleryBlock(
     ]);
   };
 
-  const imgWrap = stage.createDiv({ cls: "vni-gallery-img-wrap" });
-  const imgFrame = imgWrap.createDiv({ cls: "vni-gallery-img-frame" });
-
-  const sizeBadge = imgFrame.createDiv({ cls: "vni-gallery-size-badge" });
-  const cornerHandle = imgFrame.createDiv({
-    cls: "vni-gallery-resize-handle",
-    attr: { title: "Drag image corner to resize", "aria-label": "Resize slideshow" },
-  });
-
-  cornerHandle.addEventListener("pointerdown", (e: PointerEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const startW = stage.getBoundingClientRect().width || currentWidth;
-    const maxAvail = Math.max(320, Math.min(960, card.clientWidth || 960));
-    let moved = false;
-
-    stage.addClass("is-resizing");
-    sizeBadge.setText(`${Math.round(startW)} px`);
-    try {
-      cornerHandle.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore if unsupported
-    }
-
-    const onMove = (ev: PointerEvent) => {
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      const deltaX = dx * 2;
-      const deltaY = dy / 0.62;
-      const delta = Math.abs(deltaX) >= Math.abs(deltaY) ? deltaX : deltaY;
-      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
-      const nextW = Math.max(220, Math.min(maxAvail, Math.round(startW + delta)));
-      applyStageSize(nextW);
-      sizeBadge.setText(`${nextW} px`);
-    };
-
-    const finish = async () => {
-      cornerHandle.removeEventListener("pointermove", onMove);
-      cornerHandle.removeEventListener("pointerup", finish);
-      cornerHandle.removeEventListener("pointercancel", finish);
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", finish);
-      stage.removeClass("is-resizing");
-      if (moved) {
-        await persistWidth(currentWidth);
-      }
-    };
-
-    cornerHandle.addEventListener("pointermove", onMove);
-    cornerHandle.addEventListener("pointerup", finish);
-    cornerHandle.addEventListener("pointercancel", finish);
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", finish);
+  const track = stage.createDiv({
+    cls: `vni-gallery-track${total <= 1 ? " is-single" : ""}`,
   });
 
   let prevOverlayBtn: HTMLButtonElement | null = null;
@@ -712,12 +658,12 @@ export function renderVisualGalleryBlock(
     prevOverlayBtn = stage.createEl("button", {
       text: "‹",
       cls: "vni-gallery-arrow vni-gallery-arrow-prev",
-      attr: { "aria-label": "Previous image", type: "button" },
+      attr: { "aria-label": "Scroll left", type: "button" },
     });
     nextOverlayBtn = stage.createEl("button", {
       text: "›",
       cls: "vni-gallery-arrow vni-gallery-arrow-next",
-      attr: { "aria-label": "Next image", type: "button" },
+      attr: { "aria-label": "Scroll right", type: "button" },
     });
   }
 
@@ -752,43 +698,22 @@ export function renderVisualGalleryBlock(
     dotsWrap.style.display = "none";
   }
 
-  const renderSlide = () => {
+  const slideEls: HTMLElement[] = [];
+  const sizeBadges: HTMLElement[] = [];
+
+  const updateActiveUI = (scrollIntoView = false) => {
     const slide = gallery.slides[currentIdx];
-    imgFrame.querySelectorAll(".vni-gallery-img, .vni-gallery-broken").forEach((n) => n.remove());
 
-    const resolvedMain = resolveSlideSrc(app, slide.url);
-    const resolvedThumb = slide.thumbnailUrl ? resolveSlideSrc(app, slide.thumbnailUrl) : undefined;
-    const img = imgFrame.createEl("img", {
-      cls: "vni-gallery-img",
-      attr: {
-        src: resolvedMain,
-        alt: slide.title || gallery.concept,
-        title: "Click to zoom · Drag any image here to add slide",
-        referrerpolicy: "no-referrer",
-        loading: "eager",
-        draggable: "false",
-      },
+    slideEls.forEach((elItem, idx) => {
+      elItem.toggleClass("is-active", total > 1 && idx === currentIdx);
     });
-    imgFrame.insertBefore(img, sizeBadge);
-    img.addEventListener("click", () => {
-      new ImageZoomModal(app, gallery.slides, gallery.concept, currentIdx, (newIdx) => {
-        currentIdx = newIdx;
-        renderSlide();
-      }).open();
-    });
-
-    attachNativeImageFallback(img, resolvedMain, {
-      thumbnailUrl: resolvedThumb,
-      sourcePageUrl: slide.sourcePageUrl,
-      onAllFailed: () => {
-        img.remove();
-        const broken = imgFrame.createDiv({ cls: "vni-gallery-broken" });
-        broken.setText(
-          "Image couldn't load directly — use Next › or Open site ↗."
-        );
-        imgFrame.insertBefore(broken, sizeBadge);
-      },
-    });
+    if (scrollIntoView && total > 1) {
+      slideEls[currentIdx]?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+        inline: "nearest",
+      });
+    }
 
     counterEl.setText(`${currentIdx + 1} / ${total}`);
 
@@ -801,7 +726,7 @@ export function renderVisualGalleryBlock(
         });
         dot.addEventListener("click", () => {
           currentIdx = i;
-          renderSlide();
+          updateActiveUI(true);
         });
       }
     }
@@ -844,41 +769,155 @@ export function renderVisualGalleryBlock(
     }
   };
 
+  const openZoom = (idx: number) => {
+    new ImageZoomModal(app, gallery.slides, gallery.concept, idx, (newIdx) => {
+      currentIdx = newIdx;
+      updateActiveUI(true);
+    }).open();
+  };
+
+  gallery.slides.forEach((slide, idx) => {
+    const slideFrame = track.createDiv({
+      cls: "vni-gallery-slide vni-gallery-img-frame",
+      attr: { tabindex: "0" },
+    });
+    slideEls.push(slideFrame);
+
+    const resolvedMain = resolveSlideSrc(app, slide.url);
+    const resolvedThumb = slide.thumbnailUrl ? resolveSlideSrc(app, slide.thumbnailUrl) : undefined;
+    const img = slideFrame.createEl("img", {
+      cls: "vni-gallery-img",
+      attr: {
+        src: resolvedMain,
+        alt: slide.title || gallery.concept,
+        title: total > 1
+          ? "Click to select · Click again or use expand icon to zoom"
+          : "Click to zoom",
+        referrerpolicy: "no-referrer",
+        loading: "eager",
+        draggable: "false",
+      },
+    });
+
+    const zoomBtn = slideFrame.createEl("button", {
+      cls: "vni-gallery-zoom-btn",
+      attr: { title: "Zoom image", "aria-label": "Zoom image", type: "button" },
+    });
+    setIcon(zoomBtn, "maximize-2");
+    zoomBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      currentIdx = idx;
+      updateActiveUI(false);
+      openZoom(idx);
+    });
+
+    const sizeBadge = slideFrame.createDiv({ cls: "vni-gallery-size-badge" });
+    sizeBadges.push(sizeBadge);
+
+    const cornerHandle = slideFrame.createDiv({
+      cls: "vni-gallery-resize-handle",
+      attr: { title: "Drag image corner to resize", "aria-label": "Resize carousel height" },
+    });
+
+    cornerHandle.addEventListener("pointerdown", (e: PointerEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const startW = currentWidth;
+      let moved = false;
+
+      stage.addClass("is-resizing");
+      const startH = Math.max(125, Math.round(startW * 0.56));
+      sizeBadge.setText(`${startH} px`);
+      try {
+        cornerHandle.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if unsupported
+      }
+
+      const onMove = (ev: PointerEvent) => {
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        const delta = Math.abs(dy) >= Math.abs(dx) ? dy / 0.56 : dx * 1.4;
+        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
+        const nextW = Math.max(220, Math.min(960, Math.round(startW + delta)));
+        const nextH = applyStageSize(nextW);
+        sizeBadge.setText(`${nextH} px`);
+      };
+
+      const finish = async () => {
+        cornerHandle.removeEventListener("pointermove", onMove);
+        cornerHandle.removeEventListener("pointerup", finish);
+        cornerHandle.removeEventListener("pointercancel", finish);
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", finish);
+        stage.removeClass("is-resizing");
+        if (moved) {
+          await persistWidth(currentWidth);
+        }
+      };
+
+      cornerHandle.addEventListener("pointermove", onMove);
+      cornerHandle.addEventListener("pointerup", finish);
+      cornerHandle.addEventListener("pointercancel", finish);
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", finish);
+    });
+
+    slideFrame.addEventListener("click", (e) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(".vni-gallery-resize-handle, .vni-gallery-zoom-btn")) return;
+      if (total <= 1 || currentIdx === idx) {
+        openZoom(idx);
+      } else {
+        currentIdx = idx;
+        updateActiveUI(true);
+      }
+    });
+
+    attachNativeImageFallback(img, resolvedMain, {
+      thumbnailUrl: resolvedThumb,
+      sourcePageUrl: slide.sourcePageUrl,
+      onAllFailed: () => {
+        img.remove();
+        const broken = slideFrame.createDiv({ cls: "vni-gallery-broken" });
+        broken.setText("Image couldn't load directly — use Open site ↗.");
+        slideFrame.insertBefore(broken, sizeBadge);
+      },
+    });
+  });
+
   const step = (delta: number) => {
     if (total <= 1) return;
     currentIdx = (currentIdx + delta + total) % total;
-    renderSlide();
+    updateActiveUI(true);
   };
 
-  prevOverlayBtn?.addEventListener("click", () => step(-1));
-  nextOverlayBtn?.addEventListener("click", () => step(1));
+  const scrollStrip = (delta: number) => {
+    if (total <= 1) return;
+    const maxScroll = Math.max(0, track.scrollWidth - track.clientWidth);
+    if (maxScroll <= 8) {
+      step(delta);
+      return;
+    }
+    const stride = Math.max(200, Math.round(track.clientWidth * 0.68));
+    if (delta > 0 && track.scrollLeft >= maxScroll - 8) {
+      track.scrollTo({ left: 0, behavior: "smooth" });
+      currentIdx = 0;
+      updateActiveUI(false);
+    } else if (delta < 0 && track.scrollLeft <= 8) {
+      track.scrollTo({ left: maxScroll, behavior: "smooth" });
+      currentIdx = total - 1;
+      updateActiveUI(false);
+    } else {
+      track.scrollBy({ left: delta * stride, behavior: "smooth" });
+    }
+  };
 
-  // Touch swipe support for iPad / mobile / touchscreens
-  let touchStartX = 0;
-  let touchStartY = 0;
-  stage.addEventListener(
-    "touchstart",
-    (e) => {
-      const t = e.changedTouches[0];
-      if (!t) return;
-      touchStartX = t.clientX;
-      touchStartY = t.clientY;
-    },
-    { passive: true }
-  );
-  stage.addEventListener(
-    "touchend",
-    (e) => {
-      const t = e.changedTouches[0];
-      if (!t) return;
-      const dx = t.clientX - touchStartX;
-      const dy = t.clientY - touchStartY;
-      if (Math.abs(dx) >= 36 && Math.abs(dx) > Math.abs(dy)) {
-        step(dx < 0 ? 1 : -1);
-      }
-    },
-    { passive: true }
-  );
+  prevOverlayBtn?.addEventListener("click", () => scrollStrip(-1));
+  nextOverlayBtn?.addEventListener("click", () => scrollStrip(1));
 
   card.addEventListener("keydown", (e) => {
     if (e.key === "ArrowLeft") {
@@ -967,5 +1006,5 @@ export function renderVisualGalleryBlock(
     }
   });
 
-  renderSlide();
+  updateActiveUI(false);
 }
