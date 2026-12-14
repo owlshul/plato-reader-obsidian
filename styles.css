@@ -819,6 +819,26 @@
   margin-top: 12px;
 }
 
+.plato-external-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 14px;
+  border-radius: 6px;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent, #ffffff);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.plato-external-cta:hover {
+  background: var(--interactive-accent-hover);
+  color: var(--text-on-accent, #ffffff);
+  text-decoration: none;
+}
+
 .plato-sidebar-card {
   display: flex;
   flex-direction: column;

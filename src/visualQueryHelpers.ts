@@ -384,6 +384,25 @@ export function buildGoogleAiModeUrl(query: string): string {
     : "https://www.google.com/search?udm=50";
 }
 
+export function hasRegisteredWebViewer(app: unknown): boolean {
+  const appAny = app as {
+    internalPlugins?: {
+      getPluginById?: (id: string) => { enabled?: boolean } | undefined;
+    };
+    viewRegistry?: {
+      getViewCreatorByType?: (type: string) => unknown;
+      viewByType?: Record<string, unknown>;
+    };
+  } | null;
+  if (!appAny) return false;
+  const enabled = Boolean(appAny.internalPlugins?.getPluginById?.("webviewer")?.enabled);
+  if (!enabled) return false;
+  const creator =
+    appAny.viewRegistry?.getViewCreatorByType?.("webviewer") ??
+    appAny.viewRegistry?.viewByType?.["webviewer"];
+  return typeof creator === "function";
+}
+
 export const WEBVIEW_NODE_TO_MD_SOURCE = `
 function nodeToMd(node) {
   if (!node) return "";

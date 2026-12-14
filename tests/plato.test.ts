@@ -22,6 +22,7 @@ import {
   extractHdImageFromHtml,
   extractInstagramEmbedUrl,
   extractOriginalUrlFromGoogleScripts,
+  hasRegisteredWebViewer,
   isCroppedOrThumbUrl,
   toggleQueryFragment,
 } from "../src/visualQueryHelpers.ts";
@@ -588,4 +589,27 @@ test("createDefaultSettings and applyAnshulConfig load Anshul prompts and model 
   assert.equal(userSettings.activePresetId, "anshul_study");
   assert.ok(userSettings.customSystemPrompt.includes("asd-ste100 writing style"));
   assert.equal(userSettings.visualMaxImagesPerNote, 5);
+});
+
+test("hasRegisteredWebViewer returns false when core config is synced without registered view creator", () => {
+  const mobileLikeApp = {
+    internalPlugins: {
+      getPluginById: (id: string) => (id === "webviewer" ? { enabled: true } : undefined),
+    },
+    viewRegistry: {
+      viewByType: {},
+      getViewCreatorByType: () => undefined,
+    },
+  };
+  assert.equal(hasRegisteredWebViewer(mobileLikeApp), false);
+
+  const desktopLikeApp = {
+    internalPlugins: {
+      getPluginById: (id: string) => (id === "webviewer" ? { enabled: true } : undefined),
+    },
+    viewRegistry: {
+      getViewCreatorByType: (type: string) => (type === "webviewer" ? () => ({}) : undefined),
+    },
+  };
+  assert.equal(hasRegisteredWebViewer(desktopLikeApp), true);
 });

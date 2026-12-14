@@ -12,6 +12,7 @@ import {
   extractHdImageFromHtml,
   extractInstagramEmbedUrl,
   hasQueryFragment,
+  hasRegisteredWebViewer,
   isCroppedOrThumbUrl,
   toggleQueryFragment,
 } from "./visualQueryHelpers";
@@ -2740,23 +2741,31 @@ export class PlatoSidebarView extends ItemView {
     }
   }
 
-  private isCoreWebViewerEnabled(): boolean {
-    const internalPlugins = (
-      this.app as unknown as {
-        internalPlugins?: {
-          getPluginById?: (id: string) => { enabled?: boolean } | undefined;
-        };
-      }
-    ).internalPlugins;
-    return Boolean(internalPlugins?.getPluginById?.("webviewer")?.enabled);
+  private canUseWebViewerLeaf(): boolean {
+    return hasRegisteredWebViewer(this.app);
+  }
+
+  private openExternalUrlViaLinkOrWindow(url: string): void {
+    try {
+      const a = document.body.createEl("a", {
+        href: url,
+        cls: "external-link",
+        attr: { target: "_blank", rel: "noopener noreferrer" },
+      });
+      a.style.display = "none";
+      a.click();
+      a.remove();
+    } catch {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
   }
 
   private async openUrlInWebViewerOrBrowser(
     url: string,
     placement: "tab" | "split" = "tab",
   ): Promise<void> {
-    if (!this.isCoreWebViewerEnabled()) {
-      window.open(url, "_blank");
+    if (!this.canUseWebViewerLeaf()) {
+      this.openExternalUrlViaLinkOrWindow(url);
       return;
     }
 
@@ -2784,9 +2793,11 @@ export class PlatoSidebarView extends ItemView {
         active: true,
       });
 
-      if (leaf.view?.getViewType?.() !== "webviewer") {
+      const hasEmptyError = Boolean(leaf.view?.containerEl?.querySelector?.(".empty-state"));
+      if (leaf.view?.getViewType?.() !== "webviewer" || hasEmptyError) {
         if (createdNew) leaf.detach();
-        window.open(url, "_blank");
+        this.mobileWebLeaf = null;
+        this.openExternalUrlViaLinkOrWindow(url);
         return;
       }
 
@@ -2800,14 +2811,14 @@ export class PlatoSidebarView extends ItemView {
           // Ignore cleanup errors
         }
       }
-      window.open(url, "_blank");
+      this.openExternalUrlViaLinkOrWindow(url);
     }
   }
 
   private renderMobileGoogleFallback(url: string, query: string): void {
     this.googleWebPaneEl.empty();
     const box = this.googleWebPaneEl.createDiv({ cls: "plato-sidebar-empty" });
-    const webViewerOn = this.isCoreWebViewerEnabled();
+    const webViewerLeafAvailable = this.canUseWebViewerLeaf();
     const cleanQuery = query.trim();
     const shortQuery =
       cleanQuery.length > 40 ? `${cleanQuery.slice(0, 37).trim()}...` : cleanQuery;
@@ -2819,30 +2830,23 @@ export class PlatoSidebarView extends ItemView {
 
     box.createEl("div", {
       cls: "plato-sidebar-empty-desc",
-      text: webViewerOn
-        ? "Obsidian's core Web viewer is enabled. Open Google inside an Obsidian tab or split pane next to your notes (Google blocks embedding inside custom plugin panes directly)."
-        : "Mobile blocks embedding google.com inside custom plugin panes directly. Enable Obsidian's core Web viewer plugin to keep it in-app, or open in browser.",
+      text: webViewerLeafAvailable
+        ? "Open Google inside an Obsidian tab or split pane next to your notes (Google blocks embedding inside custom plugin panes directly)."
+        : "iPadOS/Android blocks embedding google.com inside custom plugin panes. Tap below to open directly.",
     });
 
     const actions = box.createDiv({ cls: "plato-mobile-web-actions" });
-    const openLabel = webViewerOn
-      ? shortQuery
-        ? `Open "${shortQuery}" in Web Viewer`
-        : "Open in Web Viewer"
-      : shortQuery
-        ? `Open "${shortQuery}" in Browser`
-        : "Open in Browser";
 
-    const openBtn = actions.createEl("button", {
-      text: openLabel,
-      cls: "mod-cta",
-      attr: { type: "button" },
-    });
-    openBtn.addEventListener("click", () => {
-      void this.openUrlInWebViewerOrBrowser(url, "tab");
-    });
+    if (webViewerLeafAvailable) {
+      const openBtn = actions.createEl("button", {
+        text: shortQuery ? `Open "${shortQuery}" in Web Viewer` : "Open in Web Viewer",
+        cls: "mod-cta",
+        attr: { type: "button" },
+      });
+      openBtn.addEventListener("click", () => {
+        void this.openUrlInWebViewerOrBrowser(url, "tab");
+      });
 
-    if (webViewerOn) {
       const splitBtn = actions.createEl("button", {
         text: "Open Side-by-Side",
         cls: "plato-action-btn",
@@ -2850,6 +2854,14 @@ export class PlatoSidebarView extends ItemView {
       });
       splitBtn.addEventListener("click", () => {
         void this.openUrlInWebViewerOrBrowser(url, "split");
+      });
+    } else {
+      // Real <a class="external-link"> lets Obsidian Mobile's Web viewer external-link handler intercept cleanly when supported
+      actions.createEl("a", {
+        text: shortQuery ? `Open "${shortQuery}" on Google` : "Open on Google",
+        href: url,
+        cls: "mod-cta plato-external-cta external-link",
+        attr: { target: "_blank", rel: "noopener noreferrer" },
       });
     }
 
@@ -2879,7 +2891,7 @@ export class PlatoSidebarView extends ItemView {
     });
     const actions = box.createDiv({ cls: "plato-mobile-web-actions" });
     const openBtn = actions.createEl("button", {
-      text: this.isCoreWebViewerEnabled()
+      text: this.canUseWebViewerLeaf()
         ? `Open "${shortQuery || "Google"}" in Web Viewer`
         : `Open "${shortQuery || "Google"}" in Browser`,
       cls: "mod-cta",
