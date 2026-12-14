@@ -30,6 +30,7 @@ import {
   syncLegacyFieldsFromChain,
 } from "./types";
 import { analyzeNoteForVisuals } from "./visualConceptExtractor";
+import { buildGoogleAiModeUrl } from "./visualQueryHelpers";
 import {
   insertVisualsIntoMarkdown,
   hasAdjacentImageOrGallery,
@@ -587,7 +588,7 @@ export default class PlatoReaderPlugin extends Plugin {
 
     this.addCommand({
       id: "open-ai-mode-tab",
-      name: "Ask Google AI Mode (stage selection)",
+      name: "Search selection on Google AI Mode",
       callback: () => {
         const captured = this.captureActiveSelection();
         if (captured) this.sidebarFocusedSelection = captured;
@@ -1662,10 +1663,20 @@ export default class PlatoReaderPlugin extends Plugin {
   }
 
   async openSidebarInMode(mode: PlatoSidebarMode, queryText = ""): Promise<void> {
+    const cleanQuery = queryText.trim();
+    let launchedMobileDirect = false;
+    if (!Platform.isDesktopApp && mode === "ai-mode" && cleanQuery) {
+      window.open(
+        buildGoogleAiModeUrl(cleanQuery.length > 2400 ? cleanQuery.slice(0, 2400) : cleanQuery),
+        "_blank",
+        "noopener,noreferrer",
+      );
+      launchedMobileDirect = true;
+    }
     const view = await this.openSidebar();
     if (!view) return;
-    if (queryText.trim()) {
-      view.openForSelection(queryText, mode);
+    if (cleanQuery) {
+      view.openForSelection(queryText, mode, { skipMobileLaunch: launchedMobileDirect });
     } else {
       view.setMode(mode);
     }

@@ -1447,13 +1447,17 @@ export class PlatoSidebarView extends ItemView {
 
   // ─── Public API for Plugin Controller ───
 
-  openForSelection(rawText: string, targetMode: PlatoSidebarMode): void {
-    this.switchPrimaryMode(targetMode);
+  openForSelection(
+    rawText: string,
+    targetMode: PlatoSidebarMode,
+    options: { skipMobileLaunch?: boolean } = {},
+  ): void {
+    this.switchPrimaryMode(targetMode, false);
     if (targetMode === "explain") return;
 
     const fullClean = rawText.replace(/\s+/g, " ").trim();
     if (!fullClean) {
-      this.isStagedAiMode = targetMode === "ai-mode";
+      this.isStagedAiMode = false;
       this.refreshFocusedSelection();
       this.syncExploreChrome();
       this.renderTagsRow();
@@ -1463,7 +1467,7 @@ export class PlatoSidebarView extends ItemView {
     if (targetMode === "ai-mode") {
       if (this.composerInputEl) this.composerInputEl.value = "";
       this.refreshFocusedSelection();
-      this.stageAiModeQuery(fullClean);
+      this.submitPromptToGoogleAiMode(fullClean, !options.skipMobileLaunch);
       return;
     }
 
@@ -1471,7 +1475,7 @@ export class PlatoSidebarView extends ItemView {
     this.isStagedAiMode = false;
     this.refreshFocusedSelection();
     if (this.searchInputEl) this.searchInputEl.value = distilled || fullClean;
-    this.runExploreSearch(distilled || fullClean);
+    this.runExploreSearch(distilled || fullClean, undefined, !options.skipMobileLaunch);
   }
 
   setMode(targetMode: PlatoSidebarMode): void {
@@ -1583,7 +1587,7 @@ export class PlatoSidebarView extends ItemView {
 
   // ─── Internal Mode & Layout Sync ───
 
-  private switchPrimaryMode(nextMode: PlatoSidebarMode): void {
+  private switchPrimaryMode(nextMode: PlatoSidebarMode, autoRunSelection = true): void {
     const prev = this.mode;
     this.mode = nextMode;
     if (nextMode === "explain") this.understandEngine = "fast";
@@ -1602,10 +1606,10 @@ export class PlatoSidebarView extends ItemView {
     if (nextMode === "ai-mode") {
       if (prev !== "ai-mode") {
         const alreadyAiWeb = Boolean(this.webviewEl && this.webviewEl.src?.includes("udm=50"));
-        if (focusedText && !alreadyAiWeb) {
-          this.stageAiModeQuery(focusedText);
-        } else if (q && !this.isStagedAiMode && !alreadyAiWeb) {
-          this.loadGoogleWebview(q);
+        if (autoRunSelection && focusedText && !alreadyAiWeb) {
+          this.submitPromptToGoogleAiMode(focusedText, true);
+        } else if (autoRunSelection && q && !this.isStagedAiMode && !alreadyAiWeb) {
+          this.loadGoogleWebview(q, false, true);
         } else if (!alreadyAiWeb) {
           this.webviewEl = null;
           this.renderEmptyExploreState();
@@ -1729,34 +1733,11 @@ export class PlatoSidebarView extends ItemView {
     return this.currentQuery;
   }
 
-  private stageAiModeQuery(fullQuery: string): void {
-    this.isStagedAiMode = true;
-    this.activeGroup = null;
-    this.currentQuery = fullQuery;
-    this.renderTagsRow();
-
-    this.googleWebPaneEl.empty();
-    this.webviewEl = null;
-    this.syncWebFloatBarVisibility();
-    const box = this.googleWebPaneEl.createDiv({ cls: "plato-ai-staged-box" });
-    box.createDiv({ cls: "plato-ai-staged-label", text: "Ready for Google AI Mode" });
-    const previewText = fullQuery.length > 260 ? `${fullQuery.slice(0, 260)}…` : fullQuery;
-    box.createDiv({ cls: "plato-ai-staged-quote", text: previewText });
-    box.createDiv({
-      cls: "plato-ai-staged-hint",
-      text: "Open Options below to apply a prompt lens, or search now.",
-    });
-    const askNowBtn = box.createEl("button", {
-      text: "Search in Google AI Mode",
-      cls: "mod-cta",
-      attr: { type: "button" },
-    });
-    askNowBtn.addEventListener("click", () => {
-      this.runExploreSearch(this.resolveEffectiveQuery() || fullQuery);
-    });
-  }
-
-  private runExploreSearch(query: string, group?: SidebarQueryGroup): void {
+  private runExploreSearch(
+    query: string,
+    group?: SidebarQueryGroup,
+    autoLaunchMobile = true,
+  ): void {
     const clean = query.trim();
     if (!clean) return;
     this.isStagedAiMode = false;
@@ -1765,7 +1746,7 @@ export class PlatoSidebarView extends ItemView {
     this.renderTagsRow();
 
     if (this.mode === "ai-mode" || this.imagesViewMode === "web") {
-      this.loadGoogleWebview(clean);
+      this.loadGoogleWebview(clean, false, autoLaunchMobile);
     } else {
       void this.loadQuickGrid(clean, group);
     }
@@ -1929,7 +1910,7 @@ export class PlatoSidebarView extends ItemView {
 
   // ─── Google Webview + Injected Per-Reply "+ Note" Button ───
 
-  private submitPromptToGoogleAiMode(prompt: string): void {
+  private submitPromptToGoogleAiMode(prompt: string, autoLaunchMobile = true): void {
     const clean = prompt.trim();
     if (!clean) return;
     this.isStagedAiMode = false;
@@ -1937,13 +1918,17 @@ export class PlatoSidebarView extends ItemView {
 
     if (!Platform.isDesktopApp || clean.length <= 2400) {
       this.pendingComposerPrompt = null;
-      this.loadGoogleWebview(clean.length > 2400 ? clean.slice(0, 2400) : clean);
+      this.loadGoogleWebview(
+        clean.length > 2400 ? clean.slice(0, 2400) : clean,
+        false,
+        autoLaunchMobile,
+      );
       return;
     }
 
     // Long prompt (e.g. entire Markdown note): open Google AI Mode base page and submit via DOM
     this.pendingComposerPrompt = clean;
-    this.loadGoogleWebview("", true);
+    this.loadGoogleWebview("", true, autoLaunchMobile);
   }
 
   private async trySubmitPendingComposerPrompt(): Promise<void> {
@@ -2128,7 +2113,11 @@ export class PlatoSidebarView extends ItemView {
     }
   }
 
-  private loadGoogleWebview(query: string, forceBaseAiUrl = false): void {
+  private loadGoogleWebview(
+    query: string,
+    forceBaseAiUrl = false,
+    autoLaunchMobile = false,
+  ): void {
     const targetUrl =
       this.mode === "ai-mode"
         ? forceBaseAiUrl
@@ -2137,6 +2126,9 @@ export class PlatoSidebarView extends ItemView {
         : buildGoogleImagesUrl(query);
 
     if (!Platform.isDesktopApp) {
+      if (autoLaunchMobile && query.trim()) {
+        this.openExternalUrlViaLinkOrWindow(targetUrl);
+      }
       this.renderMobileGoogleFallback(targetUrl, query);
       return;
     }
@@ -3026,8 +3018,8 @@ export class PlatoSidebarView extends ItemView {
       const prompt = buildNoteImagesAiPrompt(active.title, active.content, maxNoteChars);
       new Notice(`Asking Google AI Mode for visuals matching "${active.title}"...`);
       this.understandEngine = "google";
-      this.switchPrimaryMode("ai-mode");
-      this.submitPromptToGoogleAiMode(prompt);
+      this.switchPrimaryMode("ai-mode", false);
+      this.submitPromptToGoogleAiMode(prompt, true);
     } finally {
       if (btn) btn.disabled = false;
     }
