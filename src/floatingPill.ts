@@ -1,4 +1,6 @@
-export type PillAction = "explain" | "images" | "ai-mode";
+import { DEFAULT_SELECTION_PILL_ITEMS, SelectionPillActionType, SelectionPillItem } from "./types";
+
+export type PillAction = SelectionPillActionType;
 
 export interface SelectionAnchorRect {
   left: number;
@@ -74,30 +76,66 @@ export function computePillPosition(params: {
   return { x: Math.round(x), y: Math.round(y) };
 }
 
+function defaultTitleForItem(item: SelectionPillItem): string {
+  if (item.type === "explain") return "Explain selected text with PlatoReader AI";
+  if (item.type === "images") return "Find visuals and Google Images for selection";
+  if (item.type === "ai-mode") return "Search selection directly on Google AI Mode";
+  return item.prompt?.trim() || "Run custom AI prompt on selection";
+}
+
 export class FloatingExplainPill {
   private el: HTMLDivElement;
-  private onAction: (action: PillAction) => void;
+  private onAction: (item: SelectionPillItem) => void;
+  private items: SelectionPillItem[] = [];
   private visible = false;
   private lastTouchActivateAt = 0;
 
-  constructor(onAction: (action: PillAction) => void) {
-    this.onAction = onAction;
+  constructor(
+    initialItemsOrCallback: SelectionPillItem[] | ((item: SelectionPillItem) => void),
+    maybeOnAction?: (item: SelectionPillItem) => void,
+  ) {
+    if (typeof initialItemsOrCallback === "function") {
+      this.onAction = initialItemsOrCallback;
+      this.items = DEFAULT_SELECTION_PILL_ITEMS.map((i) => ({ ...i }));
+    } else {
+      this.items =
+        initialItemsOrCallback.length > 0
+          ? initialItemsOrCallback.map((i) => ({ ...i }))
+          : DEFAULT_SELECTION_PILL_ITEMS.map((i) => ({ ...i }));
+      this.onAction = maybeOnAction ?? (() => {});
+    }
 
     this.el = document.createElement("div");
     this.el.className = "plato-floating-pill";
     this.el.setAttribute("role", "dialog");
     this.el.setAttribute("aria-label", "PlatoReader Actions");
 
-    const addActionButton = (label: string, action: PillAction, title: string, extraCls = "") => {
+    this.renderButtons();
+    document.body.appendChild(this.el);
+  }
+
+  setItems(items: SelectionPillItem[]): void {
+    this.items = items.map((i) => ({ ...i }));
+    this.renderButtons();
+  }
+
+  private renderButtons(): void {
+    this.el.innerHTML = "";
+    const activeItems = this.items.filter((i) => i.enabled && i.label.trim().length > 0);
+    let primaryAssigned = false;
+
+    for (const item of activeItems) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = `plato-floating-pill-btn${extraCls ? ` ${extraCls}` : ""}`;
-      btn.textContent = label;
-      btn.title = title;
+      const isPrimary = !primaryAssigned && (item.type === "explain" || item.type === "custom_prompt");
+      if (isPrimary) primaryAssigned = true;
+      btn.className = `plato-floating-pill-btn${isPrimary ? " is-primary-action" : ""}`;
+      btn.textContent = item.label.trim();
+      btn.title = defaultTitleForItem(item);
 
       const trigger = () => {
         this.hide();
-        this.onAction(action);
+        this.onAction({ ...item });
       };
 
       // Prevent mousedown/touchstart from clearing editor selection
@@ -129,13 +167,7 @@ export class FloatingExplainPill {
       });
 
       this.el.appendChild(btn);
-    };
-
-    addActionButton("Explain", "explain", "Explain selected text with PlatoReader AI", "is-primary-action");
-    addActionButton("Images", "images", "Find visuals on Google Images");
-    addActionButton("AI Mode", "ai-mode", "Stage selection in Google AI Mode");
-
-    document.body.appendChild(this.el);
+    }
   }
 
   show(
@@ -143,11 +175,17 @@ export class FloatingExplainPill {
     preferClearOfNativeMenu = false,
     avoidRect?: SelectionAnchorRect | null,
   ): void {
-    const pillWidth = preferClearOfNativeMenu ? 248 : 228;
-    const pillHeight = preferClearOfNativeMenu ? 34 : 30;
+    if (this.el.childElementCount === 0) {
+      this.hide();
+      return;
+    }
+
     const vv = window.visualViewport;
     const viewportWidth = vv?.width ?? window.innerWidth;
     const viewportHeight = vv?.height ?? window.innerHeight;
+    const measuredRect = this.el.getBoundingClientRect();
+    const pillWidth = Math.max(96, Math.round(measuredRect.width || (preferClearOfNativeMenu ? 290 : 260)));
+    const pillHeight = Math.max(28, Math.round(measuredRect.height || (preferClearOfNativeMenu ? 34 : 30)));
 
     const { x, y } = computePillPosition({
       rect,

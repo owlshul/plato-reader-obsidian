@@ -7,7 +7,7 @@ import {
 } from "./aiService";
 import { extractNoteContext, insertCollapsedCalloutBelowSelection } from "./context";
 import { ExplanationPopover } from "./explanationPopover";
-import { FloatingExplainPill, PillAction, SelectionAnchorRect } from "./floatingPill";
+import { FloatingExplainPill, SelectionAnchorRect } from "./floatingPill";
 import { importFromPlatoReaderDesktop } from "./platoConfigImporter";
 import { PlatoReaderSettingTab } from "./settingsTab";
 import {
@@ -20,9 +20,11 @@ import {
 import { findCandidatesForSuggestion, rankCandidatesLocally } from "./visualImageSearch";
 import {
   AIProvider,
+  DEFAULT_SELECTION_PILL_ITEMS,
   DoubtTurn,
   PROVIDERS,
   PlatoReaderSettings,
+  SelectionPillItem,
   SidebarEntry,
   SidebarSession,
   buildChainFromLegacyFields,
@@ -104,6 +106,7 @@ export default class PlatoReaderPlugin extends Plugin {
     mode: "explain" | "quickAsk";
     captured?: CapturedSelection;
     simpler?: boolean;
+    customActionItem?: SelectionPillItem;
     precomputedContext?: string | null;
     precomputedSectionDisplay?: string;
     questionText?: string;
@@ -437,15 +440,17 @@ export default class PlatoReaderPlugin extends Plugin {
       }),
     );
 
-    this.pill = new FloatingExplainPill((action: PillAction) => {
+    this.pill = new FloatingExplainPill(this.settings.selectionPillItems, (item: SelectionPillItem) => {
       const captured = this.captureActiveSelection() ?? this.pendingSelection;
       if (!captured) return;
       this.sidebarFocusedSelection = captured;
-      if (action === "explain") {
+      if (item.type === "explain") {
         void this.handleExplainTrigger(captured);
-      } else if (action === "images") {
+      } else if (item.type === "custom_prompt") {
+        void this.handleExplainTrigger(captured, item);
+      } else if (item.type === "images") {
         void this.openSidebarInMode("images", captured.text);
-      } else if (action === "ai-mode") {
+      } else if (item.type === "ai-mode") {
         void this.openSidebarInMode("ai-mode", captured.text);
       }
     });
@@ -781,6 +786,10 @@ export default class PlatoReaderPlugin extends Plugin {
     this.pill?.hide();
   }
 
+  refreshFloatingPill(): void {
+    this.pill?.setItems(this.settings.selectionPillItems);
+  }
+
   updateDefaultPinned(pinned: boolean): void {
     this.popover?.setDefaultPinned(pinned);
   }
@@ -801,6 +810,10 @@ export default class PlatoReaderPlugin extends Plugin {
       visualAiModePromptTags: Array.isArray(loaded?.visualAiModePromptTags)
         ? loaded.visualAiModePromptTags
         : DEFAULT_AI_MODE_PROMPT_TAGS.map((t) => ({ ...t })),
+      selectionPillItems:
+        Array.isArray(loaded?.selectionPillItems) && loaded.selectionPillItems.length > 0
+          ? loaded.selectionPillItems.map((item) => ({ ...item }))
+          : DEFAULT_SELECTION_PILL_ITEMS.map((item) => ({ ...item })),
     };
 
     if (!Array.isArray(loaded?.modelChain) || loaded.modelChain.length === 0) {
@@ -925,11 +938,14 @@ export default class PlatoReaderPlugin extends Plugin {
     return this.lastMarkdownFile;
   }
 
-  private async handleExplainTrigger(captured: CapturedSelection): Promise<void> {
+  private async handleExplainTrigger(
+    captured: CapturedSelection,
+    customActionItem?: SelectionPillItem,
+  ): Promise<void> {
     if (this.settings.displayMode === "sidebar") {
-      await this.runExplainInSidebar(captured);
+      await this.runExplainInSidebar(captured, customActionItem);
     } else {
-      await this.runExplainInPopover(captured, false);
+      await this.runExplainInPopover(captured, false, undefined, undefined, customActionItem);
     }
   }
 
@@ -1139,7 +1155,10 @@ export default class PlatoReaderPlugin extends Plugin {
     return { noteContext: ctx.contextText, sectionDisplay: ctx.sectionDisplay };
   }
 
-  private async runExplainInSidebar(captured: CapturedSelection): Promise<void> {
+  private async runExplainInSidebar(
+    captured: CapturedSelection,
+    customActionItem?: SelectionPillItem,
+  ): Promise<void> {
     this.hidePill();
 
     if (!hasAnyConfiguredKey(this.settings)) {
@@ -1158,7 +1177,9 @@ export default class PlatoReaderPlugin extends Plugin {
       promptOrSelection: captured.text,
       noteTitle: captured.noteTitle,
       sourcePath: captured.sourcePath,
-      sectionDisplay,
+      sectionDisplay: customActionItem?.label
+        ? `${customActionItem.label} · ${sectionDisplay}`
+        : sectionDisplay,
       noteContext,
       answerMarkdown: "",
       modelDisplay: "",
@@ -1182,6 +1203,7 @@ export default class PlatoReaderPlugin extends Plugin {
         pageContext: noteContext,
         noteTitle: captured.noteTitle,
         simpler: false,
+        customInstruction: customActionItem?.prompt,
         settings: this.settings,
         signal: controller.signal,
       });
@@ -1338,6 +1360,7 @@ export default class PlatoReaderPlugin extends Plugin {
         Boolean(req.simpler),
         req.precomputedContext,
         req.precomputedSectionDisplay,
+        req.customActionItem,
       );
     } else if (req.mode === "quickAsk" && req.questionText) {
       void this.runQuickAsk(req.questionText);
@@ -1443,6 +1466,7 @@ export default class PlatoReaderPlugin extends Plugin {
     simpler: boolean,
     precomputedContext?: string | null,
     precomputedSectionDisplay?: string,
+    customActionItem?: SelectionPillItem,
   ): Promise<void> {
     this.hidePill();
 
@@ -1459,17 +1483,28 @@ export default class PlatoReaderPlugin extends Plugin {
       mode: "explain",
       captured,
       simpler,
+      customActionItem,
       precomputedContext,
       precomputedSectionDisplay,
     };
 
+    const actionLabel = customActionItem?.label?.trim();
     const reqId = ++this.requestCounter;
     this.popover.showLoading({
       selection: captured.text,
       noteTitle: captured.noteTitle,
       sectionDisplay:
-        precomputedSectionDisplay ?? (captured.startLine ? `Line ${captured.startLine}` : undefined),
-      status: this.settings.enableNoteContext ? "Reading note context..." : "Explaining...",
+        precomputedSectionDisplay ??
+        (actionLabel
+          ? actionLabel
+          : captured.startLine
+            ? `Line ${captured.startLine}`
+            : undefined),
+      status: this.settings.enableNoteContext
+        ? "Reading note context..."
+        : actionLabel
+          ? `Running ${actionLabel}...`
+          : "Explaining...",
       anchor: captured.anchor,
     });
 
@@ -1481,25 +1516,32 @@ export default class PlatoReaderPlugin extends Plugin {
       );
 
       if (reqId !== this.requestCounter || controller.signal.aborted) return;
-      this.popover.updateStatus(simpler ? "Simplifying..." : "Explaining...");
+      this.popover.updateStatus(
+        simpler ? "Simplifying..." : actionLabel ? `Running ${actionLabel}...` : "Explaining...",
+      );
 
       const result = await this.aiService.explain({
         selection: captured.text,
         pageContext: noteContext,
         noteTitle: captured.noteTitle,
         simpler,
+        customInstruction: customActionItem?.prompt,
         settings: this.settings,
         signal: controller.signal,
       });
 
       if (reqId !== this.requestCounter || controller.signal.aborted) return;
 
+      const resolvedSection = actionLabel
+        ? `${actionLabel} · ${sectionDisplay}`
+        : sectionDisplay;
+
       this.activePopover = {
         mode: "explain",
         selection: captured.text,
         noteTitle: captured.noteTitle,
         sourcePath: captured.sourcePath,
-        sectionDisplay,
+        sectionDisplay: resolvedSection,
         noteContext,
         explanationMarkdown: result.text,
         doubtHistory: [],
@@ -1509,7 +1551,7 @@ export default class PlatoReaderPlugin extends Plugin {
       await this.popover.showExplanation({
         selection: captured.text,
         noteTitle: captured.noteTitle,
-        sectionDisplay,
+        sectionDisplay: resolvedSection,
         sourcePath: captured.sourcePath,
         modelDisplay: result.modelDisplay,
         isFallback: result.fallbackUsed !== null,

@@ -7,11 +7,14 @@ import {
   DEFAULT_DOUBT_SYSTEM_PROMPT,
   DEFAULT_MODELS,
   DEFAULT_QUICK_ASK_SYSTEM_PROMPT,
+  DEFAULT_SELECTION_PILL_ITEMS,
   DEFAULT_SIDEBAR_CHAT_SYSTEM_PROMPT,
   DisplayMode,
+  EXAMPLE_PILL_DEFAULT_PROMPT,
   PROMPT_PRESETS,
   PROVIDERS,
   PROVIDER_ORDER,
+  SelectionPillItem,
   applyAnshulConfig,
   syncLegacyFieldsFromChain,
 } from "./types";
@@ -81,6 +84,7 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
   private readonly plugin: PlatoReaderPlugin;
   private activeStep: SettingsStepTab = "connect";
   private expandedGuides = new Set<AIProvider>();
+  private pillCustomizerOpen = false;
 
   constructor(app: App, plugin: PlatoReaderPlugin) {
     super(app, plugin);
@@ -540,7 +544,7 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
 
     new Setting(parent)
       .setName("Show quick action bar on highlight")
-      .setDesc("Shows Explain, Images, and AI Mode right beside any text you select.")
+      .setDesc("Shows your selected buttons right beside any text you highlight.")
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.enableFloatingPill).onChange(async (val) => {
           this.plugin.settings.enableFloatingPill = val;
@@ -548,6 +552,44 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
           await this.plugin.saveSettings();
         }),
       );
+
+    if (
+      !Array.isArray(this.plugin.settings.selectionPillItems) ||
+      this.plugin.settings.selectionPillItems.length === 0
+    ) {
+      this.plugin.settings.selectionPillItems = DEFAULT_SELECTION_PILL_ITEMS.map((i) => ({ ...i }));
+    }
+
+    const activeLabels = this.plugin.settings.selectionPillItems
+      .filter((i) => i.enabled && i.label.trim())
+      .map((i) => i.label.trim());
+
+    const customizeCard = parent.createDiv({ cls: "plato-quick-import-card" });
+    const customizeInfo = customizeCard.createDiv({ cls: "plato-quick-import-info" });
+    customizeInfo.createDiv({
+      cls: "plato-quick-import-title",
+      text: "Selection Popover Buttons",
+    });
+    customizeInfo.createDiv({
+      cls: "plato-quick-import-desc",
+      text:
+        activeLabels.length > 0
+          ? `Currently showing: ${activeLabels.join(" · ")}`
+          : "No buttons enabled. Click Customize Popover to turn buttons on.",
+    });
+    const customizeBtn = customizeCard.createEl("button", {
+      cls: this.pillCustomizerOpen ? "plato-action-btn" : "mod-cta",
+      text: this.pillCustomizerOpen ? "Done Customizing" : "Customize Popover",
+      attr: { type: "button" },
+    });
+    customizeBtn.addEventListener("click", () => {
+      this.pillCustomizerOpen = !this.pillCustomizerOpen;
+      this.display();
+    });
+
+    if (this.pillCustomizerOpen) {
+      this.renderSelectionPillCustomizer(parent);
+    }
 
     new Setting(parent)
       .setName("Where answers open")
@@ -756,6 +798,178 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
         this.activeStep = "visuals";
         this.display();
       },
+    });
+  }
+
+  private renderSelectionPillCustomizer(parent: HTMLElement): void {
+    const box = parent.createDiv({ cls: "plato-pill-builder" });
+    box.createEl("p", {
+      cls: "setting-item-description plato-pill-builder-intro",
+      text: "Turn sections on or off, change button names, or add custom AI buttons (using your API keys) that run your own prompt on highlighted text.",
+    });
+
+    const items = this.plugin.settings.selectionPillItems;
+    const syncAndSave = async (rerender = false) => {
+      await this.plugin.saveSettings();
+      this.plugin.refreshFloatingPill();
+      if (rerender) this.display();
+    };
+
+    const describeItem = (item: SelectionPillItem): string => {
+      if (item.type === "explain") return "Built-in · Explains highlighted text using your Explain prompt";
+      if (item.type === "images") return "Built-in · Searches visuals & diagrams for your selection";
+      if (item.type === "ai-mode") return "Built-in · Opens your selection directly in Google AI Mode";
+      return "Custom AI button · Uses your configured AI keys with the prompt below";
+    };
+
+    const listEl = box.createDiv({ cls: "plato-pill-builder-list" });
+    items.forEach((item, idx) => {
+      const card = listEl.createDiv({
+        cls: `plato-pill-item-card${item.enabled ? "" : " is-muted"}`,
+      });
+
+      const topRow = card.createDiv({ cls: "plato-pill-item-top" });
+
+      const toggleLabel = topRow.createEl("label", {
+        cls: "plato-pill-item-toggle",
+        attr: { title: "Show or hide this button on the highlight bar" },
+      });
+      const checkbox = toggleLabel.createEl("input", {
+        attr: { type: "checkbox" },
+      });
+      checkbox.checked = item.enabled;
+      toggleLabel.createSpan({ text: item.enabled ? "Shown" : "Hidden" });
+      checkbox.addEventListener("change", () => {
+        item.enabled = checkbox.checked;
+        void syncAndSave(true);
+      });
+
+      const nameInput = topRow.createEl("input", {
+        cls: "plato-pill-label-input",
+        attr: {
+          type: "text",
+          placeholder: "Button name",
+          value: item.label,
+        },
+      });
+      nameInput.addEventListener("change", () => {
+        const clean = nameInput.value.trim();
+        if (!clean) {
+          nameInput.value = item.label;
+          return;
+        }
+        item.label = clean;
+        void syncAndSave(true);
+      });
+
+      const controls = topRow.createDiv({ cls: "plato-pill-item-controls" });
+      const upBtn = controls.createEl("button", {
+        cls: "plato-chain-icon-btn",
+        text: "↑",
+        attr: { type: "button", title: "Move left" },
+      });
+      upBtn.disabled = idx === 0;
+      upBtn.addEventListener("click", () => {
+        if (idx === 0) return;
+        [items[idx - 1], items[idx]] = [items[idx], items[idx - 1]];
+        void syncAndSave(true);
+      });
+
+      const downBtn = controls.createEl("button", {
+        cls: "plato-chain-icon-btn",
+        text: "↓",
+        attr: { type: "button", title: "Move right" },
+      });
+      downBtn.disabled = idx === items.length - 1;
+      downBtn.addEventListener("click", () => {
+        if (idx >= items.length - 1) return;
+        [items[idx + 1], items[idx]] = [items[idx], items[idx + 1]];
+        void syncAndSave(true);
+      });
+
+      const removeBtn = controls.createEl("button", {
+        cls: "plato-chain-icon-btn is-danger",
+        text: "✕",
+        attr: { type: "button", title: "Remove button" },
+      });
+      removeBtn.disabled = items.length <= 1;
+      removeBtn.addEventListener("click", () => {
+        if (items.length <= 1) return;
+        items.splice(idx, 1);
+        void syncAndSave(true);
+      });
+
+      card.createDiv({
+        cls: "plato-pill-item-desc",
+        text: describeItem(item),
+      });
+
+      if (item.type === "custom_prompt") {
+        const promptWrap = card.createDiv({ cls: "plato-pill-prompt-wrap" });
+        promptWrap.createDiv({
+          cls: "plato-pill-prompt-label",
+          text: "What should this button ask your AI to do when you select text?",
+        });
+        const ta = promptWrap.createEl("textarea", {
+          cls: "plato-pill-prompt-textarea",
+          attr: {
+            rows: "2",
+            placeholder:
+              "e.g. When I select a word or sentence, give me the best real-world or historical examples to illustrate it clearly.",
+          },
+        });
+        ta.value = item.prompt ?? "";
+        ta.addEventListener("change", () => {
+          item.prompt = ta.value;
+          void syncAndSave(false);
+        });
+      }
+    });
+
+    const footer = box.createDiv({ cls: "plato-pill-builder-footer" });
+
+    const addExamplesBtn = footer.createEl("button", {
+      cls: "plato-action-btn",
+      text: "+ Add Examples Button",
+      attr: { type: "button" },
+    });
+    addExamplesBtn.addEventListener("click", () => {
+      items.push({
+        id: `custom-${Date.now().toString(36)}`,
+        label: "Examples",
+        type: "custom_prompt",
+        enabled: true,
+        prompt: EXAMPLE_PILL_DEFAULT_PROMPT,
+      });
+      void syncAndSave(true);
+    });
+
+    const addCustomBtn = footer.createEl("button", {
+      cls: "mod-cta",
+      text: "+ Add Custom AI Button",
+      attr: { type: "button" },
+    });
+    addCustomBtn.addEventListener("click", () => {
+      items.push({
+        id: `custom-${Date.now().toString(36)}`,
+        label: "Custom AI",
+        type: "custom_prompt",
+        enabled: true,
+        prompt:
+          "When I select text or a sentence, explain the key takeaway cleanly with practical examples.",
+      });
+      void syncAndSave(true);
+    });
+
+    const resetBtn = footer.createEl("button", {
+      cls: "plato-action-btn",
+      text: "Reset Bar Defaults",
+      attr: { type: "button" },
+    });
+    resetBtn.addEventListener("click", () => {
+      this.plugin.settings.selectionPillItems = DEFAULT_SELECTION_PILL_ITEMS.map((i) => ({ ...i }));
+      new Notice("Selection popover buttons reset to defaults.");
+      void syncAndSave(true);
     });
   }
 

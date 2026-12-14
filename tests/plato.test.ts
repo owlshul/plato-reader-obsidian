@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PlatoAIService, buildMultipartAudioBody, renderPromptTemplate, resolveActivePrompts } from "../src/aiService.ts";
+import {
+  PlatoAIService,
+  buildCustomActionPrompts,
+  buildMultipartAudioBody,
+  renderPromptTemplate,
+  resolveActivePrompts,
+} from "../src/aiService.ts";
 import {
   extractNoteContext,
   findSelectionOffsetsInMarkdown,
@@ -28,7 +34,7 @@ import {
 } from "../src/visualQueryHelpers.ts";
 import { computePillPosition } from "../src/floatingPill.ts";
 import { importFromPlatoReaderDesktop } from "../src/platoConfigImporter.ts";
-import { ANSHUL_MODEL_CHAIN, applyAnshulConfig, createDefaultSettings } from "../src/types.ts";
+import { ANSHUL_MODEL_CHAIN, DEFAULT_SELECTION_PILL_ITEMS, applyAnshulConfig, createDefaultSettings } from "../src/types.ts";
 
 test("extractNoteContext returns full note and heading breadcrumb for short notes", () => {
   const note = [
@@ -612,4 +618,42 @@ test("hasRegisteredWebViewer returns false when core config is synced without re
     },
   };
   assert.equal(hasRegisteredWebViewer(desktopLikeApp), true);
+});
+
+test("custom selection pill action prompts run through configured AI models", async () => {
+  const settings = createDefaultSettings();
+  assert.ok(settings.selectionPillItems.some((item) => item.type === "explain" && item.enabled));
+  assert.ok(settings.selectionPillItems.some((item) => item.label === "Examples" && item.type === "custom_prompt"));
+  assert.deepEqual(
+    settings.selectionPillItems.map((i) => i.type),
+    DEFAULT_SELECTION_PILL_ITEMS.map((i) => i.type),
+  );
+
+  settings.modelChain = [{ provider: "groq", model: "groq/compound" }];
+  settings.apiKeys.groq = "gsk_test";
+
+  let sentBody = "";
+  const ai = new PlatoAIService(async (req) => {
+    sentBody = req.body ?? "";
+    return {
+      status: 200,
+      json: { choices: [{ message: { content: "1. Example A\n2. Example B" } }] },
+      text: "",
+    };
+  });
+
+  const instruction = "Give the best real-world examples illustrating this sentence.";
+  const promptSpec = buildCustomActionPrompts(instruction);
+  assert.ok(promptSpec.systemPrompt.includes(instruction));
+
+  const res = await ai.explain({
+    selection: "Hegemony operates by consent as well as coercion.",
+    pageContext: "Gramsci in IR",
+    customInstruction: instruction,
+    settings,
+  });
+
+  assert.equal(res.text, "1. Example A\n2. Example B");
+  assert.ok(sentBody.includes("Give the best real-world examples illustrating this sentence."));
+  assert.ok(sentBody.includes("Hegemony operates by consent as well as coercion."));
 });

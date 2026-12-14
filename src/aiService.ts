@@ -124,6 +124,27 @@ export function resolveActivePrompts(
   };
 }
 
+export function buildCustomActionPrompts(instruction: string): {
+  systemPrompt: string;
+  template: string;
+} {
+  const clean = instruction.trim() || "Explain this clearly with helpful examples.";
+  return {
+    systemPrompt: `You are PlatoReader, a concise, insightful AI reading companion inside Obsidian.
+Follow the reader's custom button instruction carefully using the selected text, its surrounding note context, and your own knowledge.
+Custom instruction:
+${clean}`,
+    template: `Surrounding Note Context:
+"""{page_context}"""
+
+Selected Text:
+"""{selection}"""
+
+Follow this instruction directly:
+${clean}`,
+  };
+}
+
 export function renderPromptTemplate(
   template: string,
   vars: { selection: string; pageContext: string | null; noteTitle?: string },
@@ -204,10 +225,14 @@ export class PlatoAIService {
     pageContext: string | null;
     noteTitle?: string;
     simpler?: boolean;
+    customInstruction?: string;
     settings: PlatoReaderSettings;
     signal?: AbortSignal;
   }): Promise<ExplainResult> {
-    const { systemPrompt, template } = resolveActivePrompts(params.settings, Boolean(params.simpler));
+    const { systemPrompt, template } =
+      params.customInstruction?.trim() && !params.simpler
+        ? buildCustomActionPrompts(params.customInstruction)
+        : resolveActivePrompts(params.settings, Boolean(params.simpler));
     const userPrompt = renderPromptTemplate(template, {
       selection: params.selection,
       pageContext: params.pageContext,

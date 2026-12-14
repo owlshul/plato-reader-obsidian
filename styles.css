@@ -4,8 +4,10 @@
   position: fixed;
   z-index: var(--layer-popover, 100);
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  border-radius: 999px;
+  max-width: calc(100vw - 16px);
+  border-radius: 16px;
   border: 1px solid var(--background-modifier-border);
   background: var(--background-primary);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
@@ -2843,6 +2845,99 @@
   align-items: center;
   gap: 10px;
   margin-top: 8px;
+}
+
+.plato-pill-builder {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  background: var(--background-secondary);
+}
+
+.plato-pill-builder-intro {
+  margin: 0 0 10px 0;
+}
+
+.plato-pill-builder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plato-pill-item-card {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  padding: 9px 11px;
+  background: var(--background-primary);
+}
+
+.plato-pill-item-card.is-muted {
+  opacity: 0.68;
+}
+
+.plato-pill-item-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.plato-pill-item-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-normal);
+  cursor: pointer;
+}
+
+.plato-pill-label-input {
+  width: 145px;
+  min-width: 110px;
+  flex: 1;
+}
+
+.plato-pill-item-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.plato-pill-item-desc {
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.plato-pill-prompt-wrap {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--background-modifier-border);
+}
+
+.plato-pill-prompt-label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-normal);
+  margin-bottom: 5px;
+}
+
+.plato-pill-prompt-textarea {
+  width: 100%;
+  min-height: 54px;
+  resize: vertical;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.plato-pill-builder-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
 }
 
 @media screen and (max-width: 600px) {

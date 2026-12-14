@@ -216,6 +216,32 @@ The user is reading a Markdown note and asking questions or discussing passages 
 - Keep answers crisp, structured, and direct (avoid filler like "Sure!" or "Great question!").
 - Use clean Markdown formatting when helpful.`;
 
+export type SelectionPillActionType = "explain" | "images" | "ai-mode" | "custom_prompt";
+
+export interface SelectionPillItem {
+  id: string;
+  label: string;
+  type: SelectionPillActionType;
+  enabled: boolean;
+  prompt?: string;
+}
+
+export const EXAMPLE_PILL_DEFAULT_PROMPT =
+  "When I select a word, concept, or sentence, give the best 2-3 vivid real-world, historical, or scholarly examples to illustrate it clearly in this context.";
+
+export const DEFAULT_SELECTION_PILL_ITEMS: SelectionPillItem[] = [
+  { id: "builtin-explain", label: "Explain", type: "explain", enabled: true },
+  {
+    id: "custom-examples",
+    label: "Examples",
+    type: "custom_prompt",
+    enabled: true,
+    prompt: EXAMPLE_PILL_DEFAULT_PROMPT,
+  },
+  { id: "builtin-images", label: "Images", type: "images", enabled: true },
+  { id: "builtin-ai-mode", label: "AI Mode", type: "ai-mode", enabled: true },
+];
+
 export type SidebarEntryKind = "explain" | "chat";
 
 export interface SidebarEntry {
@@ -262,6 +288,7 @@ export interface PlatoReaderSettings {
   quickAskSystemPrompt: string;
   sidebarChatSystemPrompt: string;
   enableFloatingPill: boolean;
+  selectionPillItems: SelectionPillItem[];
   enableNoteContext: boolean;
   pillDelayMs: number;
   maxContextChars: number;
@@ -324,6 +351,7 @@ export function createDefaultSettings(): PlatoReaderSettings {
     quickAskSystemPrompt: DEFAULT_QUICK_ASK_SYSTEM_PROMPT,
     sidebarChatSystemPrompt: DEFAULT_SIDEBAR_CHAT_SYSTEM_PROMPT,
     enableFloatingPill: true,
+    selectionPillItems: DEFAULT_SELECTION_PILL_ITEMS.map((item) => ({ ...item })),
     enableNoteContext: true,
     pillDelayMs: 300,
     maxContextChars: 4500,
@@ -380,6 +408,7 @@ export function applyAnshulConfig(settings: PlatoReaderSettings): void {
   settings.quickAskSystemPrompt = fresh.quickAskSystemPrompt;
   settings.sidebarChatSystemPrompt = fresh.sidebarChatSystemPrompt;
   settings.enableFloatingPill = fresh.enableFloatingPill;
+  settings.selectionPillItems = fresh.selectionPillItems.map((item) => ({ ...item }));
   settings.enableNoteContext = fresh.enableNoteContext;
   settings.pillDelayMs = fresh.pillDelayMs;
   settings.maxContextChars = fresh.maxContextChars;
