@@ -20,11 +20,66 @@ import {
   ImageEmbedMode,
 } from "./visualTypes";
 
-type SettingsSectionTab = "ai" | "explain" | "images" | "ai-mode";
+type SettingsStepTab = "connect" | "explain" | "visuals";
+
+interface ProviderGuideSpec {
+  badge: string;
+  placeholder: string;
+  steps: Array<{ text: string; linkLabel?: string }>;
+  note: string;
+}
+
+const PROVIDER_GUIDES: Record<AIProvider, ProviderGuideSpec> = {
+  gemini: {
+    badge: "Free & Easy · Recommended",
+    placeholder: "Paste key (starts with AIza...)",
+    steps: [
+      { text: "Open Google AI Studio and sign in with Google", linkLabel: "Open portal" },
+      { text: "Click Get API key, then Create API key" },
+      { text: "Copy the key and paste it into the box above" },
+    ],
+    note: "Includes generous free daily usage. No credit card required. Also powers voice search.",
+  },
+  groq: {
+    badge: "Fastest · Free Tier",
+    placeholder: "Paste key (starts with gsk_...)",
+    steps: [
+      { text: "Open Groq Console and sign in (Google works)", linkLabel: "Open portal" },
+      { text: "Open API Keys and click Create API Key" },
+      { text: "Give it any name, copy the key, and paste above" },
+    ],
+    note: "Very fast responses with a free daily quota.",
+  },
+  openrouter: {
+    badge: "Many AIs · One Key",
+    placeholder: "Paste key (starts with sk-or-...)",
+    steps: [
+      { text: "Open OpenRouter Keys and sign in", linkLabel: "Open portal" },
+      { text: "Click Create Key and enter any label" },
+      { text: "Copy the key and paste it above" },
+    ],
+    note: "Access Claude, DeepSeek, GPT, and free community models using one key.",
+  },
+  openai: {
+    badge: "Official GPT · Paid",
+    placeholder: "Paste key (starts with sk-...)",
+    steps: [
+      { text: "Open OpenAI API Keys and sign in", linkLabel: "Open portal" },
+      { text: "Click Create new secret key" },
+      { text: "Copy the key right away and paste it above" },
+    ],
+    note: "Requires prepaid API billing credit on platform.openai.com (separate from ChatGPT Plus).",
+  },
+};
+
+const SETTINGS_PROVIDER_ORDER: AIProvider[] = ["gemini", "groq", "openrouter", "openai"];
+
+const CHECK_SVG = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>`;
 
 export class PlatoReaderSettingTab extends PluginSettingTab {
   private readonly plugin: PlatoReaderPlugin;
-  private activeTab: SettingsSectionTab = "ai";
+  private activeStep: SettingsStepTab = "connect";
+  private expandedGuides = new Set<AIProvider>();
 
   constructor(app: App, plugin: PlatoReaderPlugin) {
     super(app, plugin);
@@ -36,190 +91,270 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
     containerEl.empty();
     containerEl.addClass("plato-settings-root");
 
-    // ─── Header + Quick Status Banner ───
+    const hasKey = hasAnyConfiguredKey(this.plugin.settings);
+    const primary = this.plugin.settings.modelChain[0];
+
+    // ─── Top Hero & Readiness Pill ───
     const hero = containerEl.createDiv({ cls: "plato-settings-hero" });
-    const titleBlock = hero.createDiv({ cls: "plato-settings-hero-text" });
-    titleBlock.createEl("h2", { text: "PlatoReader" });
+    const heroTop = hero.createDiv({ cls: "plato-settings-hero-top" });
+    const titleBlock = heroTop.createDiv({ cls: "plato-settings-hero-text" });
+    titleBlock.createEl("h2", { text: "PlatoReader Setup" });
     titleBlock.createEl("p", {
       cls: "setting-item-description",
-      text: "Highlight any phrase while reading to Explain with AI, find Images, or search Google AI Mode.",
+      text: "Follow these 3 quick steps to connect AI, pick your reading style, and set up visuals.",
     });
 
-    const isReady = hasAnyConfiguredKey(this.plugin.settings);
-    const primary = this.plugin.settings.modelChain[0];
-    const statusPill = hero.createDiv({
-      cls: `plato-settings-status ${isReady ? "is-ready" : "is-needs-setup"}`,
+    const statusPill = heroTop.createDiv({
+      cls: `plato-settings-status ${hasKey ? "is-ready" : "is-needs-setup"}`,
     });
     statusPill.createSpan({ cls: "plato-status-dot" });
     statusPill.createSpan({
-      text: isReady
-        ? `Ready · Primary: ${
-            primary ? `${PROVIDERS[primary.provider].shortDisplayName} (${primary.model})` : "Configured"
+      text: hasKey
+        ? `Ready · Using ${
+            primary ? `${PROVIDERS[primary.provider].shortDisplayName}` : "AI"
           }`
-        : "Step 1: Add at least one AI key below to enable Explain & Note Scanning",
+        : "Needs 1 AI key in Step 1",
     });
 
-    // ─── Natural Category Tabs ───
-    const tabBar = containerEl.createDiv({ cls: "plato-settings-tabs", attr: { role: "tablist" } });
-    const tabs: Array<{ id: SettingsSectionTab; label: string }> = [
-      { id: "ai", label: "1. AI Setup" },
-      { id: "explain", label: "2. Reading & Explain" },
-      { id: "images", label: "3. Images & Visuals" },
-      { id: "ai-mode", label: "4. Google AI Mode" },
+    // ─── Visual 3-Step Flow Navigation ───
+    const stepper = containerEl.createDiv({
+      cls: "plato-settings-stepper",
+      attr: { role: "tablist" },
+    });
+
+    const steps: Array<{ id: SettingsStepTab; num: string; title: string; sub: string; done?: boolean }> = [
+      {
+        id: "connect",
+        num: "1",
+        title: "Connect AI",
+        sub: hasKey ? "Key added" : "Get free key",
+        done: hasKey,
+      },
+      {
+        id: "explain",
+        num: "2",
+        title: "Explain & Reading",
+        sub: this.plugin.settings.displayMode === "sidebar" ? "Sidebar view" : "Popup view",
+      },
+      {
+        id: "visuals",
+        num: "3",
+        title: "Visuals & Google AI",
+        sub: this.plugin.settings.visualEmbedMode === "url" ? "Web links" : "Saved files",
+      },
     ];
 
-    for (const tab of tabs) {
-      const btn = tabBar.createEl("button", {
-        text: tab.label,
-        cls: `plato-settings-tab${this.activeTab === tab.id ? " is-active" : ""}`,
-        attr: { type: "button", role: "tab", "aria-selected": String(this.activeTab === tab.id) },
+    for (const step of steps) {
+      const btn = stepper.createEl("button", {
+        cls: `plato-step-card${this.activeStep === step.id ? " is-active" : ""}${step.done ? " is-done" : ""}`,
+        attr: {
+          type: "button",
+          role: "tab",
+          "aria-selected": String(this.activeStep === step.id),
+        },
       });
+      const badge = btn.createSpan({ cls: "plato-step-num" });
+      if (step.done && this.activeStep !== step.id) {
+        badge.innerHTML = CHECK_SVG;
+      } else {
+        badge.setText(step.num);
+      }
+      const txt = btn.createDiv({ cls: "plato-step-meta" });
+      txt.createDiv({ cls: "plato-step-title", text: step.title });
+      txt.createDiv({ cls: "plato-step-sub", text: step.sub });
+
       btn.addEventListener("click", () => {
-        this.activeTab = tab.id;
+        this.activeStep = step.id;
         this.display();
       });
     }
 
     const body = containerEl.createDiv({ cls: "plato-settings-body" });
-
-    switch (this.activeTab) {
-      case "ai":
-        this.renderAiSetupTab(body);
-        break;
-      case "explain":
-        this.renderExplainTab(body);
-        break;
-      case "images":
-        this.renderImagesTab(body);
-        break;
-      case "ai-mode":
-        this.renderAiModeTab(body);
-        break;
+    if (this.activeStep === "connect") {
+      this.renderConnectStep(body, hasKey);
+    } else if (this.activeStep === "explain") {
+      this.renderExplainStep(body);
+    } else {
+      this.renderVisualsStep(body);
     }
   }
 
-  // ─── Tab 1: AI Setup (Keys First -> Then Models) ───
+  // ─── Step 1: Connect AI (Beginner-First Cards + Step-by-Step Key Guides) ───
 
-  private renderAiSetupTab(parent: HTMLElement): void {
+  private renderConnectStep(parent: HTMLElement, hasKey: boolean): void {
     this.addSectionHeading(
       parent,
-      "Step 1 · Connect an AI Key",
-      "You only need one key (Groq or Gemini are fast and free-tier friendly). All tools in PlatoReader share this key.",
+      "Add 1 AI Key (API Key = your personal password to talk to AI)",
+      "Pick one free option below — Google Gemini or Groq works great. Everything else is optional.",
     );
 
     if (Platform.isDesktopApp) {
-      const configuredList = PROVIDER_ORDER.filter(
-        (p) => (this.plugin.settings.apiKeys[p] ?? "").trim().length > 0,
-      ).map((p) => PROVIDERS[p].shortDisplayName);
-
-      new Setting(parent)
-        .setName("Import from PlatoReader Mac app")
-        .setDesc(
-          configuredList.length > 0
-            ? `Currently connected: ${configuredList.join(", ")}. Click to re-sync from ~/.config/PlatoReader/config.json.`
-            : "Already using the PlatoReader desktop app? Import your keys in one click.",
-        )
-        .addButton((btn) =>
-          btn
-            .setButtonText("Import Keys")
-            .setCta()
-            .onClick(async () => {
-              const summary = importFromPlatoReaderDesktop(this.plugin.settings, {
-                overwritePrompts: false,
-              });
-              if (!summary) {
-                new Notice("Could not find ~/.config/PlatoReader/config.json.");
-                return;
-              }
-              await this.plugin.saveSettings();
-              const names = summary.importedKeys.map((p) => PROVIDERS[p].shortDisplayName).join(", ");
-              new Notice(
-                names ? `Imported keys for ${names}.` : "Synced settings from PlatoReader app.",
-              );
-              this.display();
-            }),
-        );
+      const importCard = parent.createDiv({ cls: "plato-quick-import-card" });
+      const info = importCard.createDiv({ cls: "plato-quick-import-info" });
+      info.createDiv({ cls: "plato-quick-import-title", text: "Using PlatoReader Mac app already?" });
+      info.createDiv({
+        cls: "plato-quick-import-desc",
+        text: "Copy your saved keys automatically from your Mac instead of pasting them again.",
+      });
+      const importBtn = importCard.createEl("button", {
+        cls: "mod-cta",
+        text: "Import from Mac App",
+        attr: { type: "button" },
+      });
+      importBtn.addEventListener("click", async () => {
+        const summary = importFromPlatoReaderDesktop(this.plugin.settings, { overwritePrompts: false });
+        if (!summary) {
+          new Notice("Could not find ~/.config/PlatoReader/config.json.");
+          return;
+        }
+        await this.plugin.saveSettings();
+        const names = summary.importedKeys.map((p) => PROVIDERS[p].shortDisplayName).join(", ");
+        new Notice(names ? `Imported keys for ${names}.` : "Synced settings from Mac app.");
+        this.display();
+      });
     } else {
-      new Setting(parent)
-        .setName("Mobile & Vault Sync")
-        .setDesc("Keys saved on your Mac sync automatically with your vault, or paste any key below.");
+      const syncHint = parent.createDiv({ cls: "plato-tip-banner" });
+      syncHint.setText("Tip: Keys saved on your Mac sync automatically with your vault, or paste one below.");
     }
 
-    for (const provider of PROVIDER_ORDER) {
-      const meta = PROVIDERS[provider];
-      const existing = this.plugin.settings.apiKeys[provider] ?? "";
-      const hasKey = existing.trim().length > 0;
-      let revealed = false;
+    const cardsWrap = parent.createDiv({ cls: "plato-provider-cards" });
 
-      const setting = new Setting(parent).setName(meta.shortDisplayName);
-      if (hasKey) {
-        setting.nameEl.createSpan({ text: "Connected", cls: "plato-connected-pill" });
+    for (const provider of SETTINGS_PROVIDER_ORDER) {
+      const meta = PROVIDERS[provider];
+      const guide = PROVIDER_GUIDES[provider];
+      const existing = this.plugin.settings.apiKeys[provider] ?? "";
+      const connected = existing.trim().length > 0;
+      const isGuideOpen =
+        this.expandedGuides.has(provider) || (!hasKey && provider === "gemini" && this.expandedGuides.size === 0);
+
+      const card = cardsWrap.createDiv({
+        cls: `plato-provider-card${connected ? " is-connected" : ""}`,
+      });
+
+      const head = card.createDiv({ cls: "plato-provider-head" });
+      const titleRow = head.createDiv({ cls: "plato-provider-title-row" });
+      titleRow.createSpan({ cls: "plato-provider-name", text: meta.shortDisplayName });
+      titleRow.createSpan({ cls: "plato-provider-badge", text: guide.badge });
+      if (connected) {
+        const pill = titleRow.createSpan({ cls: "plato-connected-pill" });
+        pill.setText("Connected");
       }
-      setting.descEl.createSpan({ text: "API key from " });
-      setting.descEl.createEl("a", {
-        text: "provider portal ↗",
+
+      const headActions = head.createDiv({ cls: "plato-provider-head-actions" });
+      const guideBtn = headActions.createEl("button", {
+        cls: `plato-guide-toggle-btn${isGuideOpen ? " is-open" : ""}`,
+        text: isGuideOpen ? "Hide guide" : "How to get key",
+        attr: { type: "button" },
+      });
+      headActions.createEl("a", {
+        text: "Get key ↗",
         href: meta.keyPortalURL,
+        cls: "plato-portal-link",
         attr: { target: "_blank", rel: "noopener noreferrer" },
       });
 
-      let inputEl: HTMLInputElement | null = null;
-      setting.addText((text) => {
-        inputEl = text.inputEl;
-        text.inputEl.type = "password";
-        text.inputEl.style.width = "210px";
-        text
-          .setPlaceholder("Paste API key...")
-          .setValue(existing)
-          .onChange(async (val) => {
-            this.plugin.settings.apiKeys[provider] = val.trim();
-            await this.plugin.saveSettings();
-          });
+      const inputRow = card.createDiv({ cls: "plato-provider-input-row" });
+      const keyInput = inputRow.createEl("input", {
+        cls: "plato-provider-key-input",
+        attr: {
+          type: "password",
+          placeholder: guide.placeholder,
+          value: existing,
+        },
       });
 
-      setting.addExtraButton((btn) =>
-        btn
-          .setIcon("eye")
-          .setTooltip("Show or hide key")
-          .onClick(() => {
-            revealed = !revealed;
-            if (inputEl) inputEl.type = revealed ? "text" : "password";
-          }),
-      );
+      let revealed = false;
+      const eyeBtn = inputRow.createEl("button", {
+        cls: "plato-mini-icon-btn",
+        text: "Show",
+        attr: { type: "button", title: "Show or hide key" },
+      });
+      eyeBtn.addEventListener("click", () => {
+        revealed = !revealed;
+        keyInput.type = revealed ? "text" : "password";
+        eyeBtn.setText(revealed ? "Hide" : "Show");
+      });
 
-      setting.addExtraButton((btn) =>
-        btn
-          .setIcon("refresh-cw")
-          .setTooltip(`Fetch latest ${meta.shortDisplayName} models`)
-          .onClick(async () => {
-            const key = (this.plugin.settings.apiKeys[provider] ?? "").trim();
-            if (!key) {
-              new Notice(`Paste a ${meta.shortDisplayName} API key first.`);
-              return;
-            }
-            new Notice(`Refreshing ${meta.shortDisplayName} models...`);
-            try {
-              const models = await this.plugin.aiService.fetchModels(provider, key);
-              if (models.length > 0) {
-                this.plugin.settings.cachedModels[provider] = models;
-                await this.plugin.saveSettings();
-                new Notice(`Loaded ${models.length} ${meta.shortDisplayName} models.`);
-                this.display();
-              } else {
-                new Notice("No models returned.");
-              }
-            } catch (err) {
-              const msg = err instanceof Error ? err.message : String(err);
-              new Notice(`Failed: ${msg}`);
-            }
-          }),
-      );
+      const checkBtn = inputRow.createEl("button", {
+        cls: "plato-mini-icon-btn",
+        text: "Check",
+        attr: { type: "button", title: "Verify key and update available AI models" },
+      });
+
+      keyInput.addEventListener("change", async () => {
+        this.plugin.settings.apiKeys[provider] = keyInput.value.trim();
+        await this.plugin.saveSettings();
+        this.display();
+      });
+
+      checkBtn.addEventListener("click", async () => {
+        const key = keyInput.value.trim();
+        this.plugin.settings.apiKeys[provider] = key;
+        await this.plugin.saveSettings();
+        if (!key) {
+          new Notice(`Paste a ${meta.shortDisplayName} key first.`);
+          return;
+        }
+        checkBtn.setText("Checking...");
+        try {
+          const models = await this.plugin.aiService.fetchModels(provider, key);
+          if (models.length > 0) {
+            this.plugin.settings.cachedModels[provider] = models;
+            await this.plugin.saveSettings();
+            new Notice(`${meta.shortDisplayName} works! Found ${models.length} models.`);
+            this.display();
+          } else {
+            new Notice("Key responded, but returned no models.");
+            checkBtn.setText("Check");
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          new Notice(`Could not verify ${meta.shortDisplayName}: ${msg}`);
+          checkBtn.setText("Check");
+        }
+      });
+
+      const guidePanel = card.createDiv({
+        cls: `plato-provider-guide${isGuideOpen ? " is-open" : ""}`,
+      });
+      const stepList = guidePanel.createDiv({ cls: "plato-guide-steps" });
+      guide.steps.forEach((s, i) => {
+        const stepRow = stepList.createDiv({ cls: "plato-guide-step-item" });
+        stepRow.createSpan({ cls: "plato-guide-step-num", text: String(i + 1) });
+        const stepTxt = stepRow.createSpan({ cls: "plato-guide-step-text" });
+        stepTxt.appendText(s.text);
+        if (s.linkLabel) {
+          stepTxt.appendText(" — ");
+          stepTxt.createEl("a", {
+            text: `${s.linkLabel} ↗`,
+            href: meta.keyPortalURL,
+            attr: { target: "_blank", rel: "noopener noreferrer" },
+          });
+        }
+      });
+      guidePanel.createDiv({ cls: "plato-guide-note", text: guide.note });
+
+      guideBtn.addEventListener("click", () => {
+        if (this.expandedGuides.has(provider)) {
+          this.expandedGuides.delete(provider);
+        } else {
+          this.expandedGuides.add(provider);
+        }
+        this.display();
+      });
     }
 
-    this.addSectionHeading(
-      parent,
-      "Step 2 · Model Priority (Primary & Backup)",
-      "PlatoReader always tries #1 first. If #1 is busy or hits a limit, it automatically falls back to #2, #3, etc.",
-    );
+    // ─── Backup Order (Collapsible or clean compact block) ───
+    const chainDetails = parent.createEl("details", { cls: "plato-advanced-box" });
+    if (this.plugin.settings.modelChain.length > 1) chainDetails.open = true;
+    chainDetails.createEl("summary", {
+      text: "Optional: Pick which AI answers first & backup order (Fallback)",
+    });
+
+    chainDetails.createEl("p", {
+      cls: "setting-item-description plato-chain-help",
+      text: "PlatoReader tries #1 first. If #1 is busy or hits a free limit, it switches to #2 automatically.",
+    });
 
     if (this.plugin.settings.modelChain.length === 0) {
       this.plugin.settings.modelChain.push({
@@ -230,39 +365,34 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
       });
     }
 
-    const chainEl = parent.createDiv({ cls: "plato-chain-list" });
+    const chainEl = chainDetails.createDiv({ cls: "plato-chain-list" });
     this.plugin.settings.modelChain.forEach((entry, idx) => {
       const row = chainEl.createDiv({ cls: "plato-chain-row" });
 
       const badge = row.createDiv({ cls: "plato-chain-step" });
-      badge.setText(idx === 0 ? "1 · Primary" : `${idx + 1} · Backup`);
+      badge.setText(idx === 0 ? "1 · Main AI" : `${idx + 1} · Backup`);
 
       const controls = row.createDiv({ cls: "plato-chain-controls" });
-
       const provSelect = controls.createEl("select", { cls: "dropdown plato-chain-select" });
-      for (const p of PROVIDER_ORDER) {
-        const hasKey = (this.plugin.settings.apiKeys[p] ?? "").trim().length > 0;
+      for (const p of SETTINGS_PROVIDER_ORDER) {
+        const keyPresent = (this.plugin.settings.apiKeys[p] ?? "").trim().length > 0;
         const opt = provSelect.createEl("option", {
           value: p,
-          text: hasKey ? PROVIDERS[p].shortDisplayName : `${PROVIDERS[p].shortDisplayName} (no key)`,
+          text: keyPresent ? PROVIDERS[p].shortDisplayName : `${PROVIDERS[p].shortDisplayName} (no key yet)`,
         });
         if (p === entry.provider) opt.selected = true;
       }
 
       const modelOptions = this.getModelOptions(entry.provider);
       const isListed = modelOptions.some((m) => m.id === entry.model);
-
       const modelSelect = controls.createEl("select", { cls: "dropdown plato-chain-model-select" });
       for (const m of modelOptions) {
-        const opt = modelSelect.createEl("option", {
-          value: m.id,
-          text: m.name,
-        });
+        const opt = modelSelect.createEl("option", { value: m.id, text: m.name });
         if (m.id === entry.model) opt.selected = true;
       }
       const customOpt = modelSelect.createEl("option", {
         value: "__custom__",
-        text: isListed ? "Custom model ID..." : `Custom: ${entry.model}`,
+        text: isListed ? "Custom model name..." : `Custom: ${entry.model}`,
       });
       if (!isListed) customOpt.selected = true;
 
@@ -347,10 +477,10 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
       });
     });
 
-    const addBar = parent.createDiv({ cls: "plato-chain-add-bar" });
+    const addBar = chainDetails.createDiv({ cls: "plato-chain-add-bar" });
     const addBtn = addBar.createEl("button", {
       cls: "plato-action-btn",
-      text: "+ Add backup model",
+      text: "+ Add backup AI",
       attr: { type: "button" },
     });
     addBtn.addEventListener("click", async () => {
@@ -359,7 +489,7 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
         PROVIDER_ORDER.find(
           (p) => !usedProviders.has(p) && (this.plugin.settings.apiKeys[p] ?? "").trim().length > 0,
         ) ??
-        PROVIDER_ORDER.find((p) => !usedProviders.has(p)) ??
+        SETTINGS_PROVIDER_ORDER.find((p) => !usedProviders.has(p)) ??
         "gemini";
       const nextModel =
         this.plugin.settings.selectedModels[nextProvider] || PROVIDERS[nextProvider].defaultModel;
@@ -368,20 +498,28 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
       await this.plugin.saveSettings();
       this.display();
     });
+
+    this.addStepFooter(parent, {
+      nextLabel: "Next: Reading & Explain ->",
+      onNext: () => {
+        this.activeStep = "explain";
+        this.display();
+      },
+    });
   }
 
-  // ─── Tab 2: Reading & Explain ───
+  // ─── Step 2: Explain & Reading Flow ───
 
-  private renderExplainTab(parent: HTMLElement): void {
+  private renderExplainStep(parent: HTMLElement): void {
     this.addSectionHeading(
       parent,
-      "Reading Experience",
-      "Control what happens when you highlight text in a note.",
+      "When You Highlight Text",
+      "Choose how PlatoReader appears and answers while you read your notes.",
     );
 
     new Setting(parent)
-      .setName("Show floating action bar on selection")
-      .setDesc("Displays Explain · Images · AI Mode right beside highlighted text.")
+      .setName("Show quick action bar on highlight")
+      .setDesc("Shows Explain, Images, and AI Mode right beside any text you select.")
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.enableFloatingPill).onChange(async (val) => {
           this.plugin.settings.enableFloatingPill = val;
@@ -391,11 +529,11 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
       );
 
     new Setting(parent)
-      .setName("Where Explain answers open")
-      .setDesc("Floating Popup stays near your text; Right Sidebar keeps a running conversation beside your note.")
+      .setName("Where answers open")
+      .setDesc("Popup keeps you focused on the page; Right Sidebar gives a continuous chat panel.")
       .addDropdown((dd) => {
         dd.addOption("popover", "Floating Popup (minimal)");
-        dd.addOption("sidebar", "Right Sidebar (stacked thread)");
+        dd.addOption("sidebar", "Right Sidebar (chat panel)");
         dd.setValue(this.plugin.settings.displayMode);
         dd.onChange(async (val) => {
           this.plugin.settings.displayMode = val as DisplayMode;
@@ -406,8 +544,8 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
 
     if (this.plugin.settings.displayMode === "popover") {
       new Setting(parent)
-        .setName("Keep popup open when clicking back into note")
-        .setDesc("Helpful when copying notes or comparing text side by side.")
+        .setName("Keep popup pinned when clicking into note")
+        .setDesc("Stops the answer box from closing while you take notes.")
         .addToggle((toggle) =>
           toggle.setValue(this.plugin.settings.defaultPinned).onChange(async (val) => {
             this.plugin.settings.defaultPinned = val;
@@ -417,7 +555,7 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
         );
     } else {
       new Setting(parent)
-        .setName("Open PlatoReader sidebar")
+        .setName("Open PlatoReader sidebar now")
         .addButton((btn) =>
           btn.setButtonText("Open Sidebar").onClick(() => {
             void this.plugin.openSidebar();
@@ -426,8 +564,8 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
     }
 
     new Setting(parent)
-      .setName("Include surrounding note for context")
-      .setDesc("Lets the AI see the rest of your section so technical terms make sense in context.")
+      .setName("Read surrounding note (Page Context)")
+      .setDesc("Lets AI see nearby paragraphs so difficult terms match your chapter.")
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.enableNoteContext).onChange(async (val) => {
           this.plugin.settings.enableNoteContext = val;
@@ -437,15 +575,15 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
 
     this.addSectionHeading(
       parent,
-      "Explanation Tone & Style",
-      "Pick how concise or detailed you want explanations to be.",
+      "How Answers Sound",
+      "Pick a writing style that feels natural for your notes.",
     );
 
     const activePreset =
       PROMPT_PRESETS.find((p) => p.id === this.plugin.settings.activePresetId) ?? PROMPT_PRESETS[0];
 
     new Setting(parent)
-      .setName("Writing style preset")
+      .setName("Explanation style (Prompt Preset)")
       .setDesc(activePreset.description)
       .addDropdown((dd) => {
         for (const preset of PROMPT_PRESETS) {
@@ -468,12 +606,12 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
     const advancedDetails = parent.createEl("details", { cls: "plato-advanced-box" });
     if (showCustomDirectly) advancedDetails.open = true;
     advancedDetails.createEl("summary", {
-      text: "Advanced: Customize prompts & timing",
+      text: "Optional: Edit AI instructions (Prompts) & timing",
     });
 
     new Setting(advancedDetails)
-      .setName("System instructions")
-      .setDesc("Editing automatically switches Writing Style to Custom.")
+      .setName("AI role instructions (System Prompt)")
+      .setDesc("Tells the AI how to behave. Editing switches style to Custom.")
       .addTextArea((ta) => {
         ta.inputEl.rows = 3;
         ta.inputEl.style.width = "100%";
@@ -488,8 +626,8 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
       });
 
     new Setting(advancedDetails)
-      .setName("Prompt template")
-      .setDesc("Placeholders: {selection}, {page_context}, {note_title}.")
+      .setName("Message layout (Prompt Template)")
+      .setDesc("Variables inserted automatically: {selection} (your text), {page_context} (surrounding note).")
       .addTextArea((ta) => {
         ta.inputEl.rows = 4;
         ta.inputEl.style.width = "100%";
@@ -504,7 +642,7 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
       });
 
     new Setting(advancedDetails)
-      .setName("Simpler button prompt")
+      .setName("Simpler button instructions")
       .addTextArea((ta) => {
         ta.inputEl.rows = 3;
         ta.inputEl.style.width = "100%";
@@ -528,8 +666,8 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
       });
 
     new Setting(advancedDetails)
-      .setName("Floating bar delay (ms)")
-      .setDesc("Wait time after selecting text before showing the bar.")
+      .setName("Popup wait delay (milliseconds)")
+      .setDesc("Pause after highlighting text before showing the quick bar (0 = instant).")
       .addText((text) =>
         text.setValue(String(this.plugin.settings.pillDelayMs)).onChange(async (val) => {
           const parsed = Number.parseInt(val, 10);
@@ -541,7 +679,8 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
       );
 
     new Setting(advancedDetails)
-      .setName("Max context length (characters)")
+      .setName("Surrounding note limit (Max Context Characters)")
+      .setDesc("How many characters around your highlight AI reads (higher = more context).")
       .addText((text) =>
         text.setValue(String(this.plugin.settings.maxContextChars)).onChange(async (val) => {
           const parsed = Number.parseInt(val, 10);
@@ -553,7 +692,8 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
       );
 
     new Setting(advancedDetails)
-      .setName("AI creativity (temperature 0.0 – 2.0)")
+      .setName("Answer creativity (Temperature: 0 = factual, 2 = creative)")
+      .setDesc("Recommended: 0.3 for accurate study notes.")
       .addText((text) =>
         text.setValue(String(this.plugin.settings.temperature)).onChange(async (val) => {
           const parsed = Number.parseFloat(val);
@@ -565,7 +705,7 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
       );
 
     new Setting(advancedDetails)
-      .setName("Reset all prompts to defaults")
+      .setName("Restore default instructions")
       .addButton((btn) =>
         btn.setButtonText("Reset Prompts").onClick(async () => {
           this.plugin.settings.activePresetId = PROMPT_PRESETS[0].id;
@@ -581,20 +721,33 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
           this.display();
         }),
       );
+
+    this.addStepFooter(parent, {
+      backLabel: "<- Back: Connect AI",
+      onBack: () => {
+        this.activeStep = "connect";
+        this.display();
+      },
+      nextLabel: "Next: Visuals & Google AI ->",
+      onNext: () => {
+        this.activeStep = "visuals";
+        this.display();
+      },
+    });
   }
 
-  // ─── Tab 3: Images & Visuals ───
+  // ─── Step 3: Images, Slideshows & Google AI Mode ───
 
-  private renderImagesTab(parent: HTMLElement): void {
+  private renderVisualsStep(parent: HTMLElement): void {
     this.addSectionHeading(
       parent,
-      "How Images Appear in Notes",
-      "Images are always inserted cleanly and centered without quote boxes.",
+      "How Pictures Are Added to Notes",
+      "Choose whether images stay as lightweight links or download offline into your vault.",
     );
 
     new Setting(parent)
-      .setName("Storage mode")
-      .setDesc("Web Links keep your vault tiny (0 KB stored); Download saves offline copies in your vault.")
+      .setName("Image storage mode")
+      .setDesc("Web links keep your vault tiny; Downloaded files work offline.")
       .addDropdown((dd) => {
         dd.addOption("url", "Web links (0 KB stored · Recommended)");
         dd.addOption("download", "Download files into vault");
@@ -608,8 +761,8 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
 
     if (this.plugin.settings.visualEmbedMode === "download") {
       new Setting(parent)
-        .setName("Downloads folder")
-        .setDesc("Folder inside your vault where downloaded images are saved.")
+        .setName("Saved images folder")
+        .setDesc("Vault folder where downloaded pictures are stored.")
         .addText((text) =>
           text
             .setValue(this.plugin.settings.visualAttachmentsFolder)
@@ -621,8 +774,8 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
     }
 
     new Setting(parent)
-      .setName("Default image width")
-      .setDesc("Width in pixels for inserted images (420 px fits comfortably on both Mac and iPad).")
+      .setName("Default image size")
+      .setDesc("You can always drag the bottom-right corner of any slideshow to resize later.")
       .addDropdown((dd) => {
         dd.addOption("300", "Small (300 px)");
         dd.addOption("420", "Medium (420 px · Recommended)");
@@ -638,15 +791,25 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
         });
       });
 
+    new Setting(parent)
+      .setName("Bundle extra options into swipeable slideshow (Carousel)")
+      .setDesc("Lets you flip between multiple diagrams inside your note and pick a cover image.")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.visualEmbedAsGallery).onChange(async (val) => {
+          this.plugin.settings.visualEmbedAsGallery = val;
+          await this.plugin.saveSettings();
+        }),
+      );
+
     this.addSectionHeading(
       parent,
-      "Quick Filter Tags",
-      "Words shown as one-tap filter pills inside the Images tab (tap to add/remove from your search).",
+      "Quick Filter Buttons & Google AI Prompts",
+      "Customize the one-tap chips shown in Visuals and Google AI Mode.",
     );
 
     new Setting(parent)
-      .setName("Filter chips")
-      .setDesc("Separate tags with commas (you can also click Edit directly inside the sidebar).")
+      .setName("Quick image filter tags")
+      .setDesc("Comma-separated words (e.g. diagram, chart, map) shown in the Visuals panel.")
       .addText((text) => {
         text.inputEl.style.width = "260px";
         text
@@ -662,110 +825,22 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
           });
       });
 
-    this.addSectionHeading(
-      parent,
-      "Auto-Illustrate Whole Note",
-      "Options used when clicking Find Topics or Review & Insert in the Images tab.",
-    );
-
-    new Setting(parent)
-      .setName("Bundle alternates into swipeable slideshow")
-      .setDesc("Lets you flip through multiple image options inside your note and pick your favorite later.")
-      .addToggle((toggle) =>
-        toggle.setValue(this.plugin.settings.visualEmbedAsGallery).onChange(async (val) => {
-          this.plugin.settings.visualEmbedAsGallery = val;
-          await this.plugin.saveSettings();
-        }),
-      );
-
-    new Setting(parent)
-      .setName("Max visuals per note scan")
-      .addDropdown((dd) => {
-        for (const n of ["2", "3", "4", "5", "6"]) {
-          dd.addOption(n, `${n} visuals`);
-        }
-        dd.setValue(String(this.plugin.settings.visualMaxImagesPerNote));
-        dd.onChange(async (val) => {
-          this.plugin.settings.visualMaxImagesPerNote = Number.parseInt(val, 10) || 4;
-          await this.plugin.saveSettings();
-        });
-      });
-
-    const advVisual = parent.createEl("details", { cls: "plato-advanced-box" });
-    advVisual.createEl("summary", { text: "Advanced: Image sources, captions & optional search keys" });
-
-    new Setting(advVisual)
-      .setName("Show captions on full-note AI scans")
-      .addToggle((toggle) =>
-        toggle.setValue(this.plugin.settings.visualIncludeCaptions).onChange(async (val) => {
-          this.plugin.settings.visualIncludeCaptions = val;
-          await this.plugin.saveSettings();
-        }),
-      );
-
-    new Setting(advVisual)
-      .setName("Show source links on slideshows")
-      .addToggle((toggle) =>
-        toggle.setValue(this.plugin.settings.visualIncludeSourceLinks).onChange(async (val) => {
-          this.plugin.settings.visualIncludeSourceLinks = val;
-          await this.plugin.saveSettings();
-        }),
-      );
-
-    new Setting(advVisual)
-      .setName("Brave Search API key (optional)")
-      .addText((text) => {
-        text.inputEl.type = "password";
-        text.setValue(this.plugin.settings.visualBraveApiKey).onChange(async (val) => {
-          this.plugin.settings.visualBraveApiKey = val.trim();
-          this.plugin.settings.visualEnableBrave = Boolean(val.trim());
-          await this.plugin.saveSettings();
-        });
-      });
-
-    new Setting(advVisual)
-      .setName("Serper Google Images key (optional)")
-      .addText((text) => {
-        text.inputEl.type = "password";
-        text.setValue(this.plugin.settings.visualSerperApiKey).onChange(async (val) => {
-          this.plugin.settings.visualSerperApiKey = val.trim();
-          this.plugin.settings.visualEnableSerper = Boolean(val.trim());
-          await this.plugin.saveSettings();
-        });
-      });
-  }
-
-  // ─── Tab 4: Google AI Mode ───
-
-  private renderAiModeTab(parent: HTMLElement): void {
-    this.addSectionHeading(
-      parent,
-      "Prompt Buttons for Google AI Mode",
-      "When you select text and open Google AI Mode, tapping one of these buttons adds its instruction and runs the search.",
-    );
-
-    const listEl = parent.createDiv({ cls: "plato-lens-list" });
-    const tags = this.plugin.settings.visualAiModePromptTags;
-
-    tags.forEach((tag, idx) => {
-      const row = listEl.createDiv({ cls: "plato-lens-row" });
+    const lensList = parent.createDiv({ cls: "plato-lens-list" });
+    this.plugin.settings.visualAiModePromptTags.forEach((tag, idx) => {
+      const row = lensList.createDiv({ cls: "plato-lens-row" });
 
       const labelInput = row.createEl("input", {
         cls: "plato-lens-label-input",
-        attr: { type: "text", placeholder: "Button name (e.g. ELI5)", value: tag.label },
+        attr: { type: "text", placeholder: "Button label", value: tag.label },
       });
       const promptInput = row.createEl("input", {
         cls: "plato-lens-prompt-input",
-        attr: {
-          type: "text",
-          placeholder: "Instruction appended to search...",
-          value: tag.prompt,
-        },
+        attr: { type: "text", placeholder: "Question added to Google AI...", value: tag.prompt },
       });
       const delBtn = row.createEl("button", {
         cls: "plato-chain-icon-btn is-danger",
         text: "✕",
-        attr: { type: "button", title: "Remove prompt button" },
+        attr: { type: "button", title: "Remove" },
       });
 
       labelInput.addEventListener("change", async () => {
@@ -795,12 +870,12 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
     const footerActions = parent.createDiv({ cls: "plato-lens-footer" });
     const addBtn = footerActions.createEl("button", {
       cls: "mod-cta",
-      text: "+ Add Prompt Button",
+      text: "+ Add prompt button",
       attr: { type: "button" },
     });
     addBtn.addEventListener("click", async () => {
       this.plugin.settings.visualAiModePromptTags.push({
-        label: "New Lens",
+        label: "New lens",
         prompt: "explain clearly with examples",
       });
       await this.plugin.saveSettings();
@@ -817,8 +892,78 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
       this.plugin.settings.visualAiModePromptTags = DEFAULT_AI_MODE_PROMPT_TAGS.map((t) => ({ ...t }));
       await this.plugin.saveSettings();
       this.plugin.refreshSidebarVisualTags();
-      new Notice("AI Mode prompt buttons reset to defaults.");
+      new Notice("Prompt buttons reset to defaults.");
       this.display();
+    });
+
+    const advVisual = parent.createEl("details", { cls: "plato-advanced-box" });
+    advVisual.createEl("summary", {
+      text: "Optional: Full-note scan limit, captions & extra image search keys",
+    });
+
+    new Setting(advVisual)
+      .setName("Max visuals when scanning whole note")
+      .addDropdown((dd) => {
+        for (const n of ["2", "3", "4", "5", "6"]) {
+          dd.addOption(n, `${n} visuals`);
+        }
+        dd.setValue(String(this.plugin.settings.visualMaxImagesPerNote));
+        dd.onChange(async (val) => {
+          this.plugin.settings.visualMaxImagesPerNote = Number.parseInt(val, 10) || 4;
+          await this.plugin.saveSettings();
+        });
+      });
+
+    new Setting(advVisual)
+      .setName("Show captions on full-note AI scans")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.visualIncludeCaptions).onChange(async (val) => {
+          this.plugin.settings.visualIncludeCaptions = val;
+          await this.plugin.saveSettings();
+        }),
+      );
+
+    new Setting(advVisual)
+      .setName("Show source website link on slideshows")
+      .addToggle((toggle) =>
+        toggle.setValue(this.plugin.settings.visualIncludeSourceLinks).onChange(async (val) => {
+          this.plugin.settings.visualIncludeSourceLinks = val;
+          await this.plugin.saveSettings();
+        }),
+      );
+
+    new Setting(advVisual)
+      .setName("Brave Image Search key (optional)")
+      .setDesc("Only needed if you want extra Brave web search results. Get free key at api.search.brave.com.")
+      .addText((text) => {
+        text.inputEl.type = "password";
+        text.setPlaceholder("Paste Brave API key...");
+        text.setValue(this.plugin.settings.visualBraveApiKey).onChange(async (val) => {
+          this.plugin.settings.visualBraveApiKey = val.trim();
+          this.plugin.settings.visualEnableBrave = Boolean(val.trim());
+          await this.plugin.saveSettings();
+        });
+      });
+
+    new Setting(advVisual)
+      .setName("Serper Google Images key (optional)")
+      .setDesc("Gives direct Google Image JSON results (2,500 free queries). Get key at serper.dev.")
+      .addText((text) => {
+        text.inputEl.type = "password";
+        text.setPlaceholder("Paste Serper API key...");
+        text.setValue(this.plugin.settings.visualSerperApiKey).onChange(async (val) => {
+          this.plugin.settings.visualSerperApiKey = val.trim();
+          this.plugin.settings.visualEnableSerper = Boolean(val.trim());
+          await this.plugin.saveSettings();
+        });
+      });
+
+    this.addStepFooter(parent, {
+      backLabel: "<- Back: Explain & Reading",
+      onBack: () => {
+        this.activeStep = "explain";
+        this.display();
+      },
     });
   }
 
@@ -829,6 +974,31 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
     head.createEl("h3", { text: title });
     if (desc) {
       head.createEl("p", { text: desc, cls: "setting-item-description" });
+    }
+  }
+
+  private addStepFooter(
+    parent: HTMLElement,
+    opts: { backLabel?: string; onBack?: () => void; nextLabel?: string; onNext?: () => void },
+  ): void {
+    const footer = parent.createDiv({ cls: "plato-step-footer" });
+    if (opts.backLabel && opts.onBack) {
+      const b = footer.createEl("button", {
+        cls: "plato-action-btn",
+        text: opts.backLabel,
+        attr: { type: "button" },
+      });
+      b.addEventListener("click", opts.onBack);
+    } else {
+      footer.createDiv();
+    }
+    if (opts.nextLabel && opts.onNext) {
+      const n = footer.createEl("button", {
+        cls: "mod-cta",
+        text: opts.nextLabel,
+        attr: { type: "button" },
+      });
+      n.addEventListener("click", opts.onNext);
     }
   }
 
