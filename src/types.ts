@@ -41,7 +41,7 @@ export const PROVIDERS: Record<AIProvider, ProviderMeta> = {
     id: "groq",
     displayName: "Groq (Ultra Fast)",
     shortDisplayName: "Groq",
-    defaultModel: "openai/gpt-oss-120b",
+    defaultModel: "groq/compound",
     keyPortalURL: "https://console.groq.com/keys",
   },
   gemini: {
@@ -55,7 +55,7 @@ export const PROVIDERS: Record<AIProvider, ProviderMeta> = {
     id: "openrouter",
     displayName: "OpenRouter",
     shortDisplayName: "OpenRouter",
-    defaultModel: "deepseek/deepseek-r1-0528",
+    defaultModel: "meta-llama/llama-3.1-70b-instruct",
     keyPortalURL: "https://openrouter.ai/keys",
   },
   openai: {
@@ -72,17 +72,19 @@ export const PROVIDER_ORDER: AIProvider[] = ["groq", "gemini", "openrouter", "op
 export const DEFAULT_MODELS: Record<AIProvider, ModelInfo[]> = {
   gemini: [
     { id: "gemini-2.5-flash", name: "Gemini 2.5 Flash" },
+    { id: "gemini-2.5-flash-lite", name: "Gemini 2.5 Flash-Lite" },
     { id: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
     { id: "gemini-2.0-flash", name: "Gemini 2.0 Flash" },
   ],
   groq: [
+    { id: "groq/compound", name: "Groq Compound" },
     { id: "openai/gpt-oss-120b", name: "GPT-OSS 120B" },
     { id: "openai/gpt-oss-20b", name: "GPT-OSS 20B" },
     { id: "qwen/qwen3.8-27b", name: "Qwen 3.8 27B" },
-    { id: "groq/compound", name: "Groq Compound" },
     { id: "groq/compound-mini", name: "Groq Compound Mini" },
   ],
   openrouter: [
+    { id: "meta-llama/llama-3.1-70b-instruct", name: "Llama 3.1 70B Instruct" },
     { id: "deepseek/deepseek-r1-0528", name: "DeepSeek R1 0528" },
     { id: "anthropic/claude-3.5-sonnet", name: "Claude 3.5 Sonnet" },
     { id: "deepseek/deepseek-r1", name: "DeepSeek R1" },
@@ -95,10 +97,43 @@ export const DEFAULT_MODELS: Record<AIProvider, ModelInfo[]> = {
   ],
 };
 
+export const ANSHUL_MODEL_CHAIN: ModelChainEntry[] = [
+  { provider: "groq", model: "groq/compound" },
+  { provider: "openrouter", model: "meta-llama/llama-3.1-70b-instruct" },
+  { provider: "groq", model: "openai/gpt-oss-120b" },
+  { provider: "groq", model: "openai/gpt-oss-20b" },
+  { provider: "openrouter", model: "deepseek/deepseek-r1-0528" },
+  { provider: "gemini", model: "gemini-2.5-flash-lite" },
+];
+
+export const ANSHUL_EXPLAIN_SYSTEM_PROMPT = `You are a concise, insightful reading companion for any book, article, or document, political science
+When given a selected sentence and its surrounding page context act like professional but who can explain in simple language, use examples for better explanation, be sure you're correct:
+1. Explain what the sentence means in clear, direct English within this specific context.
+2. If there are difficult or archaic words, explain their intended meaning here.
+3. Keep the entire response short
+4. explain the nuances as well
+5. use example or illustration
+Use asd-ste100 writing style`;
+
+export const ANSHUL_EXPLAIN_TEMPLATE = `Surrounding Page Context:
+"""{page_context}"""
+
+Selected Sentence to Explain:
+"""{selection}"""
+
+Provide a short, direct explanation of what this sentence means in this context:`;
+
 export const PROMPT_PRESETS: PromptPreset[] = [
   {
+    id: "anshul_study",
+    title: "Anshul's Study Mode (Default)",
+    description: "Simple language with examples, nuance & ASD-STE100 clarity.",
+    systemPrompt: ANSHUL_EXPLAIN_SYSTEM_PROMPT,
+    template: ANSHUL_EXPLAIN_TEMPLATE,
+  },
+  {
     id: "concise_context",
-    title: "Short & Clear (Default)",
+    title: "Short & Clear",
     description: "Concise, direct explanation in context (2–4 sentences).",
     systemPrompt: `You are a concise, insightful reading companion for any book, article, or document.
 When given a selected sentence and its surrounding page context:
@@ -260,22 +295,19 @@ export interface PlatoReaderSettings {
 
 export function createDefaultSettings(): PlatoReaderSettings {
   const defaultPreset = PROMPT_PRESETS[0];
-  const simplerPreset = PROMPT_PRESETS[1];
+  const simplerPreset = PROMPT_PRESETS.find((p) => p.id === "plain_english") ?? PROMPT_PRESETS[1];
   return {
     displayMode: "popover",
-    modelChain: [
-      { provider: "groq", model: PROVIDERS.groq.defaultModel },
-      { provider: "openrouter", model: "deepseek/deepseek-r1-0528" },
-    ],
+    modelChain: ANSHUL_MODEL_CHAIN.map((e) => ({ ...e })),
     selectedProvider: "groq",
     fallbackProvider: "openrouter",
-    fallbackModel: "deepseek/deepseek-r1-0528",
+    fallbackModel: "meta-llama/llama-3.1-70b-instruct",
     apiKeys: {},
     selectedModels: {
-      groq: PROVIDERS.groq.defaultModel,
-      gemini: PROVIDERS.gemini.defaultModel,
-      openrouter: PROVIDERS.openrouter.defaultModel,
-      openai: PROVIDERS.openai.defaultModel,
+      groq: "groq/compound",
+      gemini: "gemini-2.5-flash",
+      openrouter: "meta-llama/llama-3.1-70b-instruct",
+      openai: "gpt-4o",
     },
     cachedModels: {
       groq: [...DEFAULT_MODELS.groq],
@@ -301,7 +333,7 @@ export function createDefaultSettings(): PlatoReaderSettings {
     visualEmbedMode: "url",
     visualEmbedAsGallery: true,
     visualImageWidthPx: 420,
-    visualMaxImagesPerNote: 4,
+    visualMaxImagesPerNote: 5,
     visualAttachmentsFolder: "attachments/visuals",
     visualIncludeCaptions: true,
     visualIncludeSourceLinks: true,
@@ -320,6 +352,51 @@ export function createDefaultSettings(): PlatoReaderSettings {
     visualEnableSearxng: false,
     visualSearxngUrl: "",
   };
+}
+
+/**
+ * Applies Anshul's curated prompts, model fallback hierarchy, and visual presets
+ * onto an existing settings object while keeping the user's saved API keys & chat history.
+ */
+export function applyAnshulConfig(settings: PlatoReaderSettings): void {
+  const fresh = createDefaultSettings();
+  settings.displayMode = fresh.displayMode;
+  settings.modelChain = fresh.modelChain;
+  settings.selectedProvider = fresh.selectedProvider;
+  settings.fallbackProvider = fresh.fallbackProvider;
+  settings.fallbackModel = fresh.fallbackModel;
+  settings.selectedModels = { ...fresh.selectedModels };
+  for (const p of PROVIDER_ORDER) {
+    if (!Array.isArray(settings.cachedModels[p]) || settings.cachedModels[p].length === 0) {
+      settings.cachedModels[p] = [...fresh.cachedModels[p]];
+    }
+  }
+  settings.activePresetId = fresh.activePresetId;
+  settings.customSystemPrompt = fresh.customSystemPrompt;
+  settings.customPromptTemplate = fresh.customPromptTemplate;
+  settings.simplerSystemPrompt = fresh.simplerSystemPrompt;
+  settings.simplerPromptTemplate = fresh.simplerPromptTemplate;
+  settings.doubtSystemPrompt = fresh.doubtSystemPrompt;
+  settings.quickAskSystemPrompt = fresh.quickAskSystemPrompt;
+  settings.sidebarChatSystemPrompt = fresh.sidebarChatSystemPrompt;
+  settings.enableFloatingPill = fresh.enableFloatingPill;
+  settings.enableNoteContext = fresh.enableNoteContext;
+  settings.pillDelayMs = fresh.pillDelayMs;
+  settings.maxContextChars = fresh.maxContextChars;
+  settings.temperature = fresh.temperature;
+  settings.defaultPinned = fresh.defaultPinned;
+  settings.visualEmbedMode = fresh.visualEmbedMode;
+  settings.visualEmbedAsGallery = fresh.visualEmbedAsGallery;
+  settings.visualImageWidthPx = fresh.visualImageWidthPx;
+  settings.visualMaxImagesPerNote = fresh.visualMaxImagesPerNote;
+  settings.visualAttachmentsFolder = fresh.visualAttachmentsFolder;
+  settings.visualIncludeCaptions = fresh.visualIncludeCaptions;
+  settings.visualIncludeSourceLinks = fresh.visualIncludeSourceLinks;
+  settings.visualCaptionPrefix = fresh.visualCaptionPrefix;
+  settings.visualQuickSearchSuffix = fresh.visualQuickSearchSuffix;
+  settings.visualQuickSearchTags = [...fresh.visualQuickSearchTags];
+  settings.visualAiModePromptTags = fresh.visualAiModePromptTags.map((t) => ({ ...t }));
+  syncLegacyFieldsFromChain(settings);
 }
 
 export function syncLegacyFieldsFromChain(settings: PlatoReaderSettings): void {

@@ -27,7 +27,7 @@ import {
 } from "../src/visualQueryHelpers.ts";
 import { computePillPosition } from "../src/floatingPill.ts";
 import { importFromPlatoReaderDesktop } from "../src/platoConfigImporter.ts";
-import { createDefaultSettings } from "../src/types.ts";
+import { ANSHUL_MODEL_CHAIN, applyAnshulConfig, createDefaultSettings } from "../src/types.ts";
 
 test("extractNoteContext returns full note and heading breadcrumb for short notes", () => {
   const note = [
@@ -104,6 +104,7 @@ test("resolveActivePrompts uses Short & Clear default and Simpler override", () 
 
 test("PlatoAIService explain calls primary provider and falls back on failure", async () => {
   const settings = createDefaultSettings();
+  settings.modelChain = [];
   settings.selectedProvider = "groq";
   settings.apiKeys.groq = "groq-test-key";
   settings.fallbackProvider = "openrouter";
@@ -561,4 +562,30 @@ test("transcribeAudio fails over cleanly from restricted Groq org to Gemini", as
   assert.equal(seenUrls.length, 2);
   assert.ok(seenUrls[0].includes("groq.com"));
   assert.ok(seenUrls[1].includes("generativelanguage"));
+});
+
+test("createDefaultSettings and applyAnshulConfig load Anshul prompts and model order without API keys", () => {
+  const defaults = createDefaultSettings();
+  assert.equal(defaults.activePresetId, "anshul_study");
+  assert.ok(defaults.customSystemPrompt.includes("asd-ste100 writing style"));
+  assert.deepEqual(defaults.modelChain, ANSHUL_MODEL_CHAIN);
+  assert.equal(defaults.modelChain[0].model, "groq/compound");
+  assert.equal(defaults.modelChain[5].model, "gemini-2.5-flash-lite");
+  assert.equal(Object.keys(defaults.apiKeys).length, 0);
+
+  const userSettings = createDefaultSettings();
+  userSettings.apiKeys = { gemini: "AIza-user-key", groq: "gsk-user-key" };
+  userSettings.modelChain = [{ provider: "openai", model: "gpt-4o" }];
+  userSettings.activePresetId = "custom";
+  userSettings.customSystemPrompt = "Temporary custom prompt";
+  userSettings.visualMaxImagesPerNote = 2;
+
+  applyAnshulConfig(userSettings);
+
+  assert.equal(userSettings.apiKeys.gemini, "AIza-user-key");
+  assert.equal(userSettings.apiKeys.groq, "gsk-user-key");
+  assert.deepEqual(userSettings.modelChain, ANSHUL_MODEL_CHAIN);
+  assert.equal(userSettings.activePresetId, "anshul_study");
+  assert.ok(userSettings.customSystemPrompt.includes("asd-ste100 writing style"));
+  assert.equal(userSettings.visualMaxImagesPerNote, 5);
 });

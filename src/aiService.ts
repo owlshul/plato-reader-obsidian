@@ -101,7 +101,8 @@ export function resolveActivePrompts(
   simpler = false,
 ): { systemPrompt: string; template: string } {
   if (simpler) {
-    const simplerPreset = PROMPT_PRESETS[1];
+    const simplerPreset =
+      PROMPT_PRESETS.find((p) => p.id === "plain_english") ?? PROMPT_PRESETS[1];
     return {
       systemPrompt: settings.simplerSystemPrompt.trim() || simplerPreset.systemPrompt,
       template: settings.simplerPromptTemplate.trim() || simplerPreset.template,

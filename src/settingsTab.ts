@@ -12,6 +12,7 @@ import {
   PROMPT_PRESETS,
   PROVIDERS,
   PROVIDER_ORDER,
+  applyAnshulConfig,
   syncLegacyFieldsFromChain,
 } from "./types";
 import {
@@ -187,6 +188,26 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
       "Add 1 AI Key (API Key = your personal password to talk to AI)",
       "Pick one free option below — Google Gemini or Groq works great. Everything else is optional.",
     );
+
+    const presetCard = parent.createDiv({ cls: "plato-quick-import-card" });
+    const presetInfo = presetCard.createDiv({ cls: "plato-quick-import-info" });
+    presetInfo.createDiv({ cls: "plato-quick-import-title", text: "Anshul's Study Preset" });
+    presetInfo.createDiv({
+      cls: "plato-quick-import-desc",
+      text: "Sets curated AI model order (Groq, OpenRouter, Gemini), study prompts, and visual chips without overwriting your API keys.",
+    });
+    const presetBtn = presetCard.createEl("button", {
+      cls: "mod-cta",
+      text: "Import Anshul's Config",
+      attr: { type: "button" },
+    });
+    presetBtn.addEventListener("click", async () => {
+      applyAnshulConfig(this.plugin.settings);
+      await this.plugin.saveSettings();
+      this.plugin.refreshSidebarVisualTags();
+      new Notice("Imported Anshul's prompts, AI model order, and visual preset (API keys kept).");
+      this.display();
+    });
 
     if (Platform.isDesktopApp) {
       const importCard = parent.createDiv({ cls: "plato-quick-import-card" });
@@ -708,11 +729,13 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
       .setName("Restore default instructions")
       .addButton((btn) =>
         btn.setButtonText("Reset Prompts").onClick(async () => {
+          const simplerPreset =
+            PROMPT_PRESETS.find((p) => p.id === "plain_english") ?? PROMPT_PRESETS[1];
           this.plugin.settings.activePresetId = PROMPT_PRESETS[0].id;
           this.plugin.settings.customSystemPrompt = PROMPT_PRESETS[0].systemPrompt;
           this.plugin.settings.customPromptTemplate = PROMPT_PRESETS[0].template;
-          this.plugin.settings.simplerSystemPrompt = PROMPT_PRESETS[1].systemPrompt;
-          this.plugin.settings.simplerPromptTemplate = PROMPT_PRESETS[1].template;
+          this.plugin.settings.simplerSystemPrompt = simplerPreset.systemPrompt;
+          this.plugin.settings.simplerPromptTemplate = simplerPreset.template;
           this.plugin.settings.doubtSystemPrompt = DEFAULT_DOUBT_SYSTEM_PROMPT;
           this.plugin.settings.quickAskSystemPrompt = DEFAULT_QUICK_ASK_SYSTEM_PROMPT;
           this.plugin.settings.sidebarChatSystemPrompt = DEFAULT_SIDEBAR_CHAT_SYSTEM_PROMPT;
