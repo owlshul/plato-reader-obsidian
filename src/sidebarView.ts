@@ -867,6 +867,7 @@ export class PlatoSidebarView extends ItemView {
   private noteVisualsStatusEl!: HTMLSpanElement;
   private webviewEl: ElectronWebviewElement | null = null;
   private webviewFailed = false;
+  private mobileWebLeaf: WorkspaceLeaf | null = null;
 
   // Voice recording state
   private activeRecorder: MediaRecorder | null = null;
@@ -1097,7 +1098,7 @@ export class PlatoSidebarView extends ItemView {
         const q = this.resolveEffectiveQuery();
         const url =
           this.mode === "ai-mode" ? buildGoogleAiModeUrl(q) : buildGoogleImagesUrl(q);
-        window.open(url, "_blank");
+        void this.openUrlInWebViewerOrBrowser(url, "tab");
       });
     };
 
@@ -2739,22 +2740,121 @@ export class PlatoSidebarView extends ItemView {
     }
   }
 
+  private isCoreWebViewerEnabled(): boolean {
+    const internalPlugins = (
+      this.app as unknown as {
+        internalPlugins?: {
+          getPluginById?: (id: string) => { enabled?: boolean } | undefined;
+        };
+      }
+    ).internalPlugins;
+    return Boolean(internalPlugins?.getPluginById?.("webviewer")?.enabled);
+  }
+
+  private async openUrlInWebViewerOrBrowser(
+    url: string,
+    placement: "tab" | "split" = "tab",
+  ): Promise<void> {
+    if (!this.isCoreWebViewerEnabled()) {
+      window.open(url, "_blank");
+      return;
+    }
+
+    let leaf: WorkspaceLeaf | null = null;
+    let createdNew = false;
+    try {
+      const existing =
+        placement === "tab" &&
+        this.mobileWebLeaf &&
+        Boolean((this.mobileWebLeaf as unknown as { parent?: unknown }).parent) &&
+        this.mobileWebLeaf.view?.getViewType?.() === "webviewer"
+          ? this.mobileWebLeaf
+          : null;
+
+      if (existing) {
+        leaf = existing;
+      } else {
+        leaf = this.app.workspace.getLeaf(placement);
+        createdNew = true;
+      }
+
+      await leaf.setViewState({
+        type: "webviewer",
+        state: { url, navigate: true },
+        active: true,
+      });
+
+      if (leaf.view?.getViewType?.() !== "webviewer") {
+        if (createdNew) leaf.detach();
+        window.open(url, "_blank");
+        return;
+      }
+
+      this.mobileWebLeaf = leaf;
+      this.app.workspace.revealLeaf(leaf);
+    } catch {
+      if (leaf && createdNew) {
+        try {
+          leaf.detach();
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
+      window.open(url, "_blank");
+    }
+  }
+
   private renderMobileGoogleFallback(url: string, query: string): void {
     this.googleWebPaneEl.empty();
     const box = this.googleWebPaneEl.createDiv({ cls: "plato-sidebar-empty" });
+    const webViewerOn = this.isCoreWebViewerEnabled();
+    const cleanQuery = query.trim();
+    const shortQuery =
+      cleanQuery.length > 40 ? `${cleanQuery.slice(0, 37).trim()}...` : cleanQuery;
+
+    box.createEl("div", {
+      cls: "plato-sidebar-empty-title",
+      text: this.mode === "ai-mode" ? "Google AI Mode" : "Google Images",
+    });
+
     box.createEl("div", {
       cls: "plato-sidebar-empty-desc",
-      text: "iPadOS/iOS blocks embedding google.com inside an app panel directly.",
+      text: webViewerOn
+        ? "Obsidian's core Web viewer is enabled. Open Google inside an Obsidian tab or split pane next to your notes (Google blocks embedding inside custom plugin panes directly)."
+        : "Mobile blocks embedding google.com inside custom plugin panes directly. Enable Obsidian's core Web viewer plugin to keep it in-app, or open in browser.",
     });
-    const openBtn = box.createEl("button", {
-      text: `Open "${query}" on Google ↗`,
+
+    const actions = box.createDiv({ cls: "plato-mobile-web-actions" });
+    const openLabel = webViewerOn
+      ? shortQuery
+        ? `Open "${shortQuery}" in Web Viewer`
+        : "Open in Web Viewer"
+      : shortQuery
+        ? `Open "${shortQuery}" in Browser`
+        : "Open in Browser";
+
+    const openBtn = actions.createEl("button", {
+      text: openLabel,
       cls: "mod-cta",
       attr: { type: "button" },
     });
-    openBtn.addEventListener("click", () => window.open(url, "_blank"));
+    openBtn.addEventListener("click", () => {
+      void this.openUrlInWebViewerOrBrowser(url, "tab");
+    });
+
+    if (webViewerOn) {
+      const splitBtn = actions.createEl("button", {
+        text: "Open Side-by-Side",
+        cls: "plato-action-btn",
+        attr: { type: "button" },
+      });
+      splitBtn.addEventListener("click", () => {
+        void this.openUrlInWebViewerOrBrowser(url, "split");
+      });
+    }
 
     if (this.mode === "images") {
-      const gridBtn = box.createEl("button", {
+      const gridBtn = actions.createEl("button", {
         text: "Use Quick Grid Instead",
         cls: "plato-action-btn",
         attr: { type: "button" },
@@ -2770,16 +2870,24 @@ export class PlatoSidebarView extends ItemView {
   private renderWebviewFallbackNotice(url: string, query: string): void {
     this.googleWebPaneEl.empty();
     const box = this.googleWebPaneEl.createDiv({ cls: "plato-sidebar-empty" });
+    const cleanQuery = query.trim();
+    const shortQuery =
+      cleanQuery.length > 40 ? `${cleanQuery.slice(0, 37).trim()}...` : cleanQuery;
     box.createEl("div", {
       cls: "plato-sidebar-empty-desc",
       text: "Could not load Google webview directly in this window.",
     });
-    const openBtn = box.createEl("button", {
-      text: `Open "${query}" in Browser ↗`,
+    const actions = box.createDiv({ cls: "plato-mobile-web-actions" });
+    const openBtn = actions.createEl("button", {
+      text: this.isCoreWebViewerEnabled()
+        ? `Open "${shortQuery || "Google"}" in Web Viewer`
+        : `Open "${shortQuery || "Google"}" in Browser`,
       cls: "mod-cta",
       attr: { type: "button" },
     });
-    openBtn.addEventListener("click", () => window.open(url, "_blank"));
+    openBtn.addEventListener("click", () => {
+      void this.openUrlInWebViewerOrBrowser(url, "tab");
+    });
   }
 
   private async loadQuickGrid(query: string, group?: SidebarQueryGroup): Promise<void> {
