@@ -8,6 +8,7 @@ import {
 import { extractNoteContext, insertCollapsedCalloutBelowSelection } from "./context";
 import { ExplanationPopover } from "./explanationPopover";
 import { FloatingExplainPill, SelectionAnchorRect } from "./floatingPill";
+import { decorateMermaidDiagrams } from "./mermaidFullscreen";
 import { importFromPlatoReaderDesktop } from "./platoConfigImporter";
 import { PlatoReaderSettingTab } from "./settingsTab";
 import {
@@ -113,6 +114,8 @@ export default class PlatoReaderPlugin extends Plugin {
   } | null = null;
   private isRunningVisualScan = false;
   private sidebarControllers = new Map<string, AbortController>();
+  private mermaidObserver: MutationObserver | null = null;
+  private mermaidScanRaf: number | null = null;
 
   private readonly visualHttp: HttpRequestFn = async ({ url, method = "GET", headers, body }) => {
     const res = await requestUrl({
@@ -340,6 +343,9 @@ export default class PlatoReaderPlugin extends Plugin {
           );
         });
       }
+
+      decorateMermaidDiagrams(this.app, el);
+      this.scheduleMermaidScan();
     });
 
     // Support dropping an image onto an existing standalone image inside CM6 Live Preview
@@ -740,6 +746,49 @@ export default class PlatoReaderPlugin extends Plugin {
         this.syncDesktopPrintStyles();
       }),
     );
+
+    this.initMermaidFullscreenObserver();
+  }
+
+  private scheduleMermaidScan(): void {
+    if (this.mermaidScanRaf !== null) return;
+    this.mermaidScanRaf = window.requestAnimationFrame(() => {
+      this.mermaidScanRaf = null;
+      const root = this.app.workspace.containerEl ?? document.body;
+      decorateMermaidDiagrams(this.app, root);
+    });
+  }
+
+  private initMermaidFullscreenObserver(): void {
+    const root = this.app.workspace.containerEl;
+    if (!root || typeof MutationObserver === "undefined") return;
+    this.scheduleMermaidScan();
+
+    this.mermaidObserver = new MutationObserver((mutations) => {
+      for (const m of mutations) {
+        if (m.addedNodes.length === 0) continue;
+        for (let i = 0; i < m.addedNodes.length; i++) {
+          const n = m.addedNodes[i];
+          if (!(n instanceof HTMLElement || n instanceof SVGElement)) continue;
+          if (
+            n instanceof SVGElement ||
+            n.classList?.contains("mermaid") ||
+            n.querySelector?.(".mermaid")
+          ) {
+            this.scheduleMermaidScan();
+            return;
+          }
+        }
+      }
+    });
+    this.mermaidObserver.observe(root, { childList: true, subtree: true });
+
+    this.registerEvent(
+      this.app.workspace.on("layout-change", () => this.scheduleMermaidScan()),
+    );
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", () => this.scheduleMermaidScan()),
+    );
   }
 
   private syncDesktopPrintStyles(): void {
@@ -775,6 +824,13 @@ export default class PlatoReaderPlugin extends Plugin {
 
   onunload(): void {
     document.getElementById("plato-readr-desktop-print")?.remove();
+    if (this.mermaidScanRaf !== null) {
+      window.cancelAnimationFrame(this.mermaidScanRaf);
+      this.mermaidScanRaf = null;
+    }
+    this.mermaidObserver?.disconnect();
+    this.mermaidObserver = null;
+    document.querySelectorAll(".plato-mermaid-fs-btn").forEach((el) => el.remove());
     this.clearPillTimer();
     this.pill?.destroy();
     this.popover?.destroy();

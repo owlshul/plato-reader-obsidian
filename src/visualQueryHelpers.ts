@@ -384,6 +384,40 @@ export function buildGoogleAiModeUrl(query: string): string {
     : "https://www.google.com/search?udm=50";
 }
 
+export interface SvgSize {
+  width: number;
+  height: number;
+}
+
+export function parseSvgNaturalSize(
+  viewBoxAttr: string | null | undefined,
+  widthAttr: string | null | undefined,
+  heightAttr: string | null | undefined,
+  fallbackRect?: SvgSize | null,
+): SvgSize {
+  if (viewBoxAttr) {
+    const parts = viewBoxAttr
+      .trim()
+      .split(/[\s,]+/)
+      .map((n) => Number.parseFloat(n));
+    if (parts.length === 4 && Number.isFinite(parts[2]) && Number.isFinite(parts[3]) && parts[2] > 0 && parts[3] > 0) {
+      return { width: parts[2], height: parts[3] };
+    }
+  }
+
+  const w = widthAttr ? Number.parseFloat(widthAttr) : NaN;
+  const h = heightAttr ? Number.parseFloat(heightAttr) : NaN;
+  if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0 && !String(widthAttr).includes("%")) {
+    return { width: w, height: h };
+  }
+
+  if (fallbackRect && fallbackRect.width > 0 && fallbackRect.height > 0) {
+    return { width: fallbackRect.width, height: fallbackRect.height };
+  }
+
+  return { width: 800, height: 500 };
+}
+
 export function hasRegisteredWebViewer(app: unknown): boolean {
   const appAny = app as {
     internalPlugins?: {

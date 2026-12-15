@@ -2967,7 +2967,8 @@
   .vni-gallery-resize-handle,
   .vni-gallery-zoom-btn,
   .vni-gallery-size-badge,
-  .vni-gallery-drop-overlay {
+  .vni-gallery-drop-overlay,
+  .plato-mermaid-fs-btn {
     display: none !important;
   }
 
@@ -3020,6 +3021,234 @@
     margin-top: 6px !important;
     break-inside: auto !important;
     page-break-inside: auto !important;
+  }
+}
+
+/* ============================================================================
+   Mermaid Flowchart Fullscreen Button & Interactive Zoom Modal
+   ============================================================================ */
+
+.plato-mermaid-host {
+  position: relative;
+}
+
+.plato-mermaid-fs-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.72;
+  z-index: 6;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+  transition: opacity 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+  touch-action: manipulation;
+}
+
+/* Leave room for Obsidian's </> edit button inside CM6 Live Preview embed blocks */
+.cm-embed-block .plato-mermaid-fs-btn {
+  right: 42px;
+}
+
+.plato-mermaid-host:hover .plato-mermaid-fs-btn,
+.plato-mermaid-host.is-mobile .plato-mermaid-fs-btn,
+.plato-mermaid-fs-btn:focus-visible {
+  opacity: 0.94;
+}
+
+.plato-mermaid-fs-btn:hover {
+  opacity: 1 !important;
+  color: var(--interactive-accent, var(--text-normal));
+  background: var(--background-secondary);
+}
+
+.plato-mermaid-fs-btn svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
+.modal.plato-mermaid-modal {
+  width: min(96vw, 1400px);
+  max-width: 96vw;
+  height: min(92vh, 980px);
+  max-height: 92vh;
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.modal.plato-mermaid-modal .modal-close-button {
+  display: none;
+}
+
+.modal.plato-mermaid-modal .modal-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  margin: 0;
+}
+
+.plato-mermaid-modal-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.plato-mermaid-modal-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  flex-shrink: 0;
+}
+
+.plato-mermaid-modal-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.plato-mermaid-modal-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.plato-mermaid-zoom-readout {
+  min-width: 68px;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.plato-mermaid-modal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.plato-mermaid-modal-btn:hover {
+  background: var(--background-modifier-hover);
+}
+
+.plato-mermaid-modal-btn svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
+.plato-mermaid-modal-stage {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: var(--background-primary);
+  cursor: grab;
+  -webkit-overflow-scrolling: touch;
+}
+
+.plato-mermaid-modal-stage.is-zoomed {
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+
+.plato-mermaid-modal-stage.is-panning {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.plato-mermaid-modal-canvas {
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
+  margin: auto;
+  width: auto !important;
+  background: transparent !important;
+  overflow: visible !important;
+}
+
+.plato-mermaid-modal-canvas svg {
+  display: block !important;
+  max-width: none !important;
+  max-height: none !important;
+}
+
+/* Readr Sepia light-mode Mermaid SVG rules mirrored cleanly inside fullscreen modal */
+.theme-light .plato-mermaid-modal .mermaid svg .node :is(rect, polygon, circle, ellipse, path),
+.theme-light .plato-mermaid-modal .mermaid svg :is(.basic.label-container, .label-container, .actor),
+.theme-light .plato-mermaid-modal .mermaid svg [class^="section-"] :is(rect, path) {
+  fill: var(--mermaid-surface, #ebe3d6);
+  stroke: var(--mermaid-border-color, #c4b49f);
+  stroke-width: 1.25px;
+}
+
+.theme-light .plato-mermaid-modal .mermaid svg .cluster rect {
+  fill: var(--mermaid-surface-alt, #f4eee5);
+  stroke: var(--mermaid-border-color, #cbbba6);
+  stroke-width: 1.2px;
+}
+
+.theme-light .plato-mermaid-modal .mermaid svg :is(.nodeLabel, .nodeLabel p, .nodeLabel span, .label, .label text, .cluster-label span, .actor text, .messageText, text, tspan) {
+  color: var(--mermaid-text-color, #3d3544);
+  fill: var(--mermaid-text-color, #3d3544);
+}
+
+.theme-light .plato-mermaid-modal .mermaid svg :is(.flowchart-link, .edgePath .path, path.path, path[id^="L-"], path[id^="L_"], .relation, .messageLine0, .messageLine1) {
+  stroke: var(--mermaid-line-color, #574c5c);
+  stroke-width: 1.6px;
+}
+
+.theme-light .plato-mermaid-modal .mermaid svg marker :is(path, polygon, circle),
+.theme-light .plato-mermaid-modal .mermaid svg :is(.arrowheadPath, .arrowMarkerPath) {
+  fill: var(--mermaid-line-color, #574c5c);
+  stroke: var(--mermaid-line-color, #574c5c);
+}
+
+@media screen and (max-width: 600px) {
+  .modal.plato-mermaid-modal {
+    width: 100vw;
+    max-width: 100vw;
+    height: 92vh;
+    max-height: 92vh;
+    border-radius: 12px 12px 0 0;
+  }
+
+  .plato-mermaid-fs-btn {
+    width: 30px;
+    height: 30px;
+    opacity: 0.9;
   }
 }
 

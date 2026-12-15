@@ -30,6 +30,7 @@ import {
   extractOriginalUrlFromGoogleScripts,
   hasRegisteredWebViewer,
   isCroppedOrThumbUrl,
+  parseSvgNaturalSize,
   toggleQueryFragment,
 } from "../src/visualQueryHelpers.ts";
 import { computePillPosition } from "../src/floatingPill.ts";
@@ -656,4 +657,19 @@ test("custom selection pill action prompts run through configured AI models", as
   assert.equal(res.text, "1. Example A\n2. Example B");
   assert.ok(sentBody.includes("Give the best real-world examples illustrating this sentence."));
   assert.ok(sentBody.includes("Hegemony operates by consent as well as coercion."));
+});
+
+test("parseSvgNaturalSize resolves viewBox and pixel dimensions cleanly", () => {
+  assert.deepEqual(parseSvgNaturalSize("0 0 1240 680", "100%", "100%"), {
+    width: 1240,
+    height: 680,
+  });
+  assert.deepEqual(parseSvgNaturalSize(null, "920", "440"), {
+    width: 920,
+    height: 440,
+  });
+  assert.deepEqual(parseSvgNaturalSize(null, "100%", null, { width: 640, height: 320 }), {
+    width: 640,
+    height: 320,
+  });
 });
