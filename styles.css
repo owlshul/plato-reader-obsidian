@@ -2968,8 +2968,7 @@
   .vni-gallery-zoom-btn,
   .vni-gallery-size-badge,
   .vni-gallery-drop-overlay,
-  .plato-mermaid-fs-btn,
-  .vni-gallery-explain-toggle {
+  .plato-mermaid-fs-btn {
     display: none !important;
   }
 
@@ -3251,78 +3250,6 @@
     height: 30px;
     opacity: 0.9;
   }
-}
-
-.vni-gallery-explain-wrap {
-  margin-top: 8px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-}
-
-.vni-gallery-explain-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 11px;
-  border-radius: 999px;
-  border: 1px solid var(--background-modifier-border);
-  background: var(--background-secondary);
-  color: var(--text-muted);
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-  touch-action: manipulation;
-  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
-}
-
-.vni-gallery-explain-toggle:hover,
-.vni-gallery-explain-toggle.is-open {
-  color: var(--text-normal);
-  border-color: var(--interactive-accent);
-  background: var(--background-primary);
-}
-
-.vni-gallery-explain-icon svg,
-.vni-gallery-explain-chev svg {
-  width: 13px;
-  height: 13px;
-  display: block;
-}
-
-.vni-gallery-explain-drawer {
-  width: 100%;
-  margin-top: 8px;
-  padding: 10px 14px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 8px;
-  background: var(--background-secondary);
-  text-align: left;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--text-normal);
-  user-select: text;
-}
-
-.vni-gallery-explain-drawer > *:first-child {
-  margin-top: 0;
-}
-
-.vni-gallery-explain-drawer > *:last-child {
-  margin-bottom: 0;
-}
-
-.vni-gallery-explain-drawer p {
-  margin: 0 0 6px 0;
-}
-
-.vni-gallery-explain-drawer ul {
-  margin: 4px 0 0 18px;
-  padding: 0;
-}
-
-.vni-gallery-explain-drawer li {
-  margin-bottom: 4px;
 }
 
 

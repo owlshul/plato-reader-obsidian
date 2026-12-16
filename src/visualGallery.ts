@@ -1,9 +1,5 @@
-import { MarkdownRenderChild, MarkdownRenderer, Modal, Notice, TFile, requestUrl, setIcon, type App, type MarkdownPostProcessorContext } from "obsidian";
-import {
-  buildExplanationCalloutLines,
-  formatSingleImageQuote,
-  mergeSlideIntoAdjacentImageOrGallery,
-} from "./visualInserter";
+import { MarkdownRenderChild, Modal, Notice, TFile, requestUrl, setIcon, type App, type MarkdownPostProcessorContext } from "obsidian";
+import { formatSingleImageQuote, mergeSlideIntoAdjacentImageOrGallery } from "./visualInserter";
 import { extractDroppedImageCandidates } from "./visualQueryHelpers";
 import type { GallerySlide, VisualGalleryData } from "./visualTypes";
 
@@ -698,47 +694,6 @@ export function renderVisualGalleryBlock(
 
   const captionBox = card.createDiv({ cls: "vni-gallery-caption" });
 
-  if (gallery.explanation?.trim()) {
-    const explanationMd = gallery.explanation.trim();
-    const explainWrap = card.createDiv({ cls: "vni-gallery-explain-wrap" });
-    const explainToggleBtn = explainWrap.createEl("button", {
-      cls: "vni-gallery-explain-toggle",
-      attr: {
-        title: "Show or hide Google AI context and bullet explanation for these images",
-        "aria-expanded": "false",
-        type: "button",
-      },
-    });
-    const infoIcon = explainToggleBtn.createSpan({ cls: "vni-gallery-explain-icon" });
-    setIcon(infoIcon, "info");
-    const labelSpan = explainToggleBtn.createSpan({ text: "Why these visuals" });
-    const chevIcon = explainToggleBtn.createSpan({ cls: "vni-gallery-explain-chev" });
-    setIcon(chevIcon, "chevron-down");
-
-    const explainDrawer = explainWrap.createDiv({ cls: "vni-gallery-explain-drawer" });
-    explainDrawer.style.display = "none";
-    let rendered = false;
-
-    explainToggleBtn.addEventListener("click", () => {
-      const opening = explainDrawer.style.display === "none";
-      explainDrawer.style.display = opening ? "block" : "none";
-      explainToggleBtn.toggleClass("is-open", opening);
-      explainToggleBtn.setAttribute("aria-expanded", opening ? "true" : "false");
-      labelSpan.setText(opening ? "Hide context" : "Why these visuals");
-      setIcon(chevIcon, opening ? "chevron-up" : "chevron-down");
-      if (opening && !rendered) {
-        rendered = true;
-        void MarkdownRenderer.render(
-          app,
-          explanationMd,
-          explainDrawer,
-          ctx.sourcePath,
-          lifecycle,
-        );
-      }
-    });
-  }
-
   if (total <= 1) {
     dotsWrap.style.display = "none";
   }
@@ -999,7 +954,7 @@ export function renderVisualGalleryBlock(
   const buildSingleImageLines = (slide: GallerySlide) => {
     const isRemote = /^https?:\/\//i.test(slide.url);
     const chosenCaption = slide.title?.trim() || gallery.caption?.trim();
-    const lines = formatSingleImageQuote({
+    return formatSingleImageQuote({
       concept: gallery.concept,
       imageUrl: isRemote ? slide.url : undefined,
       vaultImagePath: isRemote ? undefined : slide.url,
@@ -1009,10 +964,6 @@ export function renderVisualGalleryBlock(
       sourcePageUrl: slide.sourcePageUrl || (isRemote ? slide.url : undefined),
       includeSourceLinks: gallery.includeSourceLinks,
     });
-    if (lines.length > 0 && gallery.explanation?.trim()) {
-      return [...lines, "", ...buildExplanationCalloutLines(gallery.explanation, "Why these visuals")];
-    }
-    return lines;
   };
 
   pinSingleBtn.addEventListener("click", async () => {

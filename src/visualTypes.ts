@@ -73,7 +73,6 @@ export interface VisualGalleryData {
   concept: string;
   caption?: string;
   captionPrefix?: string;
-  explanation?: string;
   widthPx: number;
   includeCaptions?: boolean;
   includeSourceLinks?: boolean;

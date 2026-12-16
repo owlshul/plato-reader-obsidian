@@ -384,40 +384,6 @@ export function buildGoogleAiModeUrl(query: string): string {
     : "https://www.google.com/search?udm=50";
 }
 
-export interface CarouselExplanationBlock {
-  text: string;
-  isListItem: boolean;
-}
-
-export function formatCarouselExplanationBlocks(blocks: CarouselExplanationBlock[]): string {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const b of blocks) {
-    const clean = (b.text || "").replace(/\s+/g, " ").replace(/^[•·]\s*/, "").trim();
-    if (clean.length < 18) continue;
-    if (/^(?:AI responses may include|Generative AI is experimental|Try without personalization|Resolving\b|Searching\b|Importing\b|\+ Note|Import Carousels|Would you like me to\b|Learn more$|Show (?:all|more)$|View all$)/i.test(clean)) {
-      continue;
-    }
-    const key = clean.toLowerCase().slice(0, 120);
-    if (seen.has(key)) continue;
-    seen.add(key);
-
-    if (b.isListItem) {
-      const colonMatch = clean.match(/^([^:]{3,75}):\s+(.+)$/);
-      const line = colonMatch ? `- **${colonMatch[1].trim()}:** ${colonMatch[2].trim()}` : `- ${clean}`;
-      if (out.length > 0 && out[out.length - 1].startsWith("- ")) {
-        out[out.length - 1] = `${out[out.length - 1]}\n${line}`;
-      } else {
-        out.push(line);
-      }
-    } else {
-      out.push(clean);
-    }
-  }
-  const joined = out.join("\n\n").trim();
-  return joined.length <= 1600 ? joined : `${joined.slice(0, 1597).trim()}...`;
-}
-
 export interface SvgSize {
   width: number;
   height: number;

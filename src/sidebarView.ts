@@ -333,64 +333,27 @@ function extractCarouselSectionsFromRoot(root) {
     // Only pick genuine carousels or substantial content images
     if (imgs.length === 0) continue;
 
-    let matchedHeadingIdx = -1;
-    for (let i = 0; i < headingNodes.length; i++) {
-      const h = headingNodes[i];
+    let matchedHeading = null;
+    for (const h of headingNodes) {
       const pos = h.el.compareDocumentPosition(groupEl);
       if (pos & Node.DOCUMENT_POSITION_FOLLOWING) {
-        matchedHeadingIdx = i;
+        matchedHeading = h;
       }
     }
-    const matchedHeading = matchedHeadingIdx >= 0 ? headingNodes[matchedHeadingIdx] : null;
-    const nextHeading =
-      matchedHeadingIdx >= 0 && matchedHeadingIdx + 1 < headingNodes.length
-        ? headingNodes[matchedHeadingIdx + 1]
-        : null;
 
     let summary = "";
     if (matchedHeading) {
-      const textEls = Array.from(root.querySelectorAll("p, li, div"));
-      const pickedEls = [];
-      const pickedLines = [];
-      const seenTexts = new Set();
-
-      for (const el of textEls) {
-        if (el.closest("button, nav, header, footer, table, figure, [role='button'], [role='toolbar'], [aria-hidden='true'], [data-container-id='feedback'], [data-vni-note-bar], [data-vni-note-btn], [data-vni-img-bar]")) continue;
-        if (groupEl.contains(el) || el.contains(groupEl)) continue;
-        if (el.querySelector("img")) continue;
-        if (isVisualHeadingEl(el)) continue;
-        if (el.tagName === "DIV" && el.querySelector("p, li")) continue;
-        if (pickedEls.some((prev) => prev.contains(el) || el.contains(prev))) continue;
-
-        const afterH = matchedHeading.el.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING;
-        const beforeNext = !nextHeading || (nextHeading.el.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING);
-        if (!afterH || !beforeNext) continue;
-
-        const rawTxt = (el.innerText || "").replace(/\\s+/g, " ").replace(/^[•·]\\s*/, "").trim();
-        if (rawTxt.length < 20 || rawTxt.length > 750) continue;
-        if (/^(?:AI responses may include|Generative AI is experimental|Try without personalization|Resolving\\b|Searching\\b|Importing\\b|\\+ Note|Import Carousels|Would you like me to\\b|Learn more$|Show (?:all|more)$|View all$)/i.test(rawTxt)) continue;
-
-        const normKey = rawTxt.toLowerCase().slice(0, 120);
-        if (seenTexts.has(normKey)) continue;
-        seenTexts.add(normKey);
-        pickedEls.push(el);
-
-        if (el.tagName === "LI") {
-          const m = rawTxt.match(/^([^:]{3,75}):\\s+(.+)$/);
-          const bullet = m ? "- **" + m[1].trim() + ":** " + m[2].trim() : "- " + rawTxt;
-          if (pickedLines.length > 0 && pickedLines[pickedLines.length - 1].startsWith("- ")) {
-            pickedLines[pickedLines.length - 1] += "\\n" + bullet;
-          } else {
-            pickedLines.push(bullet);
+      const pCandidates = Array.from(root.querySelectorAll("p, div"));
+      for (const p of pCandidates) {
+        if (p.querySelector("img") || isVisualHeadingEl(p)) continue;
+        const afterH = matchedHeading.el.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING;
+        const beforeG = groupEl.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_PRECEDING;
+        if (afterH && beforeG) {
+          const t = (p.innerText || "").replace(/\\s+/g, " ").trim();
+          if (t.length >= 25 && t.length <= 420 && t.length > summary.length) {
+            summary = t;
           }
-        } else {
-          pickedLines.push(rawTxt);
         }
-      }
-
-      summary = pickedLines.join("\\n\\n").trim();
-      if (summary.length > 1600) {
-        summary = summary.slice(0, 1597).trim() + "...";
       }
     }
 
@@ -420,7 +383,7 @@ function extractCarouselSectionsFromRoot(root) {
       for (const im of sec.images) {
         if (!existing.has(im.imageUrl)) prev.images.push(im);
       }
-      if (sec.summary && sec.summary.length > (prev.summary || "").length) prev.summary = sec.summary;
+      if (!prev.summary && sec.summary) prev.summary = sec.summary;
     } else {
       merged.push(sec);
     }
