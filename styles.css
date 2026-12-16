@@ -3252,6 +3252,40 @@
   }
 }
 
+.vni-gallery-explain-drawer {
+  margin-top: 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--background-secondary);
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-normal);
+  user-select: text;
+}
+
+.vni-gallery-explain-drawer > *:first-child {
+  margin-top: 0;
+}
+
+.vni-gallery-explain-drawer > *:last-child {
+  margin-bottom: 0;
+}
+
+.vni-gallery-explain-drawer p {
+  margin: 0 0 6px 0;
+}
+
+.vni-gallery-explain-drawer ul {
+  margin: 4px 0 0 18px;
+  padding: 0;
+}
+
+.vni-gallery-explain-drawer li {
+  margin-bottom: 4px;
+}
+
 
 
 

@@ -1,5 +1,9 @@
-import { MarkdownRenderChild, Modal, Notice, TFile, requestUrl, setIcon, type App, type MarkdownPostProcessorContext } from "obsidian";
-import { formatSingleImageQuote, mergeSlideIntoAdjacentImageOrGallery } from "./visualInserter";
+import { MarkdownRenderChild, MarkdownRenderer, Modal, Notice, TFile, requestUrl, setIcon, type App, type MarkdownPostProcessorContext } from "obsidian";
+import {
+  buildExplanationCalloutLines,
+  formatSingleImageQuote,
+  mergeSlideIntoAdjacentImageOrGallery,
+} from "./visualInserter";
 import { extractDroppedImageCandidates } from "./visualQueryHelpers";
 import type { GallerySlide, VisualGalleryData } from "./visualTypes";
 
@@ -673,6 +677,18 @@ export function renderVisualGalleryBlock(
   const dotsWrap = navGroup.createDiv({ cls: "vni-gallery-dots" });
 
   const actionGroup = controls.createDiv({ cls: "vni-gallery-actions" });
+  let explainToggleBtn: HTMLButtonElement | null = null;
+  if (gallery.explanation?.trim()) {
+    explainToggleBtn = actionGroup.createEl("button", {
+      text: "Why these visuals ▾",
+      cls: "vni-gallery-action-btn is-explain-toggle",
+      attr: {
+        title: "Toggle Google AI context and bullet explanation for these images",
+        "aria-expanded": "false",
+        type: "button",
+      },
+    });
+  }
   const saveDefaultBtn = actionGroup.createEl("button", {
     text: "Add to Cover",
     cls: "vni-gallery-action-btn",
@@ -693,6 +709,33 @@ export function renderVisualGalleryBlock(
   }
 
   const captionBox = card.createDiv({ cls: "vni-gallery-caption" });
+
+  let explainDrawer: HTMLDivElement | null = null;
+  if (explainToggleBtn && gallery.explanation?.trim()) {
+    const explanationMd = gallery.explanation.trim();
+    explainDrawer = card.createDiv({ cls: "vni-gallery-explain-drawer" });
+    explainDrawer.style.display = "none";
+    let rendered = false;
+
+    explainToggleBtn.addEventListener("click", () => {
+      if (!explainDrawer || !explainToggleBtn) return;
+      const opening = explainDrawer.style.display === "none";
+      explainDrawer.style.display = opening ? "block" : "none";
+      explainToggleBtn.setText(opening ? "Why these visuals ▴" : "Why these visuals ▾");
+      explainToggleBtn.toggleClass("is-active", opening);
+      explainToggleBtn.setAttribute("aria-expanded", opening ? "true" : "false");
+      if (opening && !rendered) {
+        rendered = true;
+        void MarkdownRenderer.render(
+          app,
+          explanationMd,
+          explainDrawer,
+          ctx.sourcePath,
+          lifecycle,
+        );
+      }
+    });
+  }
 
   if (total <= 1) {
     dotsWrap.style.display = "none";
@@ -954,7 +997,7 @@ export function renderVisualGalleryBlock(
   const buildSingleImageLines = (slide: GallerySlide) => {
     const isRemote = /^https?:\/\//i.test(slide.url);
     const chosenCaption = slide.title?.trim() || gallery.caption?.trim();
-    return formatSingleImageQuote({
+    const lines = formatSingleImageQuote({
       concept: gallery.concept,
       imageUrl: isRemote ? slide.url : undefined,
       vaultImagePath: isRemote ? undefined : slide.url,
@@ -964,6 +1007,10 @@ export function renderVisualGalleryBlock(
       sourcePageUrl: slide.sourcePageUrl || (isRemote ? slide.url : undefined),
       includeSourceLinks: gallery.includeSourceLinks,
     });
+    if (lines.length > 0 && gallery.explanation?.trim()) {
+      return [...lines, "", ...buildExplanationCalloutLines(gallery.explanation, "Why these visuals")];
+    }
+    return lines;
   };
 
   pinSingleBtn.addEventListener("click", async () => {

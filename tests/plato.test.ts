@@ -28,6 +28,7 @@ import {
   extractHdImageFromHtml,
   extractInstagramEmbedUrl,
   extractOriginalUrlFromGoogleScripts,
+  formatCarouselExplanationBlocks,
   hasRegisteredWebViewer,
   isCroppedOrThumbUrl,
   parseSvgNaturalSize,
@@ -672,4 +673,63 @@ test("parseSvgNaturalSize resolves viewBox and pixel dimensions cleanly", () => 
     width: 640,
     height: 320,
   });
+});
+
+test("carousel explanation formatter and visual inserter preserve collapsible AI explanations", () => {
+  const explanation = formatCarouselExplanationBlocks([
+    {
+      text: "These visuals pair with your opening overview and Section 1A (The French Trap).",
+      isListItem: false,
+    },
+    {
+      text: "Houdon Bust & La Tour Portrait: Capture Voltaire's sharp, ironic wit.",
+      isListItem: true,
+    },
+    {
+      text: "Three Estates Caricature & The Bastille: Illustrate structural inequality.",
+      isListItem: true,
+    },
+    {
+      text: "Would you like me to also generate a custom comparative diagram?",
+      isListItem: false,
+    },
+  ]);
+
+  assert.ok(explanation.includes("Section 1A (The French Trap)"));
+  assert.ok(explanation.includes("- **Houdon Bust & La Tour Portrait:** Capture Voltaire's"));
+  assert.ok(!explanation.includes("Would you like me to also generate"));
+
+  const note = "# Voltaire\n\n## Section 1A\n\nOpening notes.\n";
+  const galleryInserted = insertVisualsIntoMarkdown(note, [
+    {
+      concept: "Voltaire Portraits",
+      anchorHeading: "Section 1A",
+      widthPx: 420,
+      caption: "Voltaire Portraits",
+      explanation,
+      includeCaptions: true,
+      gallerySlides: [
+        { url: "https://example.com/1.jpg", title: "Houdon" },
+        { url: "https://example.com/2.jpg", title: "La Tour" },
+      ],
+    },
+  ]);
+  assert.equal(galleryInserted.insertedCount, 1);
+  assert.ok(galleryInserted.content.includes("```visual-gallery"));
+  assert.ok(galleryInserted.content.includes('"explanation"'));
+
+  const singleInserted = insertVisualsIntoMarkdown(note, [
+    {
+      concept: "Voltaire Portrait",
+      anchorHeading: "Section 1A",
+      widthPx: 420,
+      caption: "Voltaire Portrait",
+      explanation,
+      includeCaptions: true,
+      imageUrl: "https://example.com/1.jpg",
+    },
+  ]);
+  assert.equal(singleInserted.insertedCount, 1);
+  assert.ok(singleInserted.content.includes("> [!INFO]- Why this visual"));
+  assert.ok(singleInserted.content.includes("> - **Houdon Bust & La Tour Portrait:**"));
 });

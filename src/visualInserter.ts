@@ -14,6 +14,7 @@ export interface VisualInsertOperation {
   widthPx: number;
   caption?: string;
   captionPrefix?: string;
+  explanation?: string;
   includeCaptions: boolean;
   sourcePageUrl?: string;
   includeSourceLinks?: boolean;
@@ -86,6 +87,7 @@ export function formatSingleImageQuote(op: {
   widthPx: number;
   caption?: string;
   captionPrefix?: string;
+  explanation?: string;
   includeCaptions: boolean;
   sourcePageUrl?: string;
   includeSourceLinks?: boolean;
@@ -114,6 +116,19 @@ export function formatSingleImageQuote(op: {
   return [embed, `*${prefix}${op.caption.trim()}${suffix}*`];
 }
 
+export function buildExplanationCalloutLines(
+  explanation: string,
+  title = "Why these visuals",
+): string[] {
+  const clean = explanation.trim();
+  if (!clean) return [];
+  const cleanTitle = title.replace(/[\r\n]+/g, " ").trim().slice(0, 80) || "Why these visuals";
+  const bodyLines = clean
+    .split(/\r?\n/)
+    .map((l) => (l.trim() ? `> ${l}` : ">"));
+  return [`> [!INFO]- ${cleanTitle}`, ...bodyLines];
+}
+
 function formatEmbedBlock(op: VisualInsertOperation): string[] {
   if (op.calloutBody?.trim()) {
     const kind = op.calloutType ?? "INFO";
@@ -126,6 +141,7 @@ function formatEmbedBlock(op: VisualInsertOperation): string[] {
   }
 
   const width = Math.max(150, op.widthPx);
+  const explanation = op.explanation?.trim();
   if (op.gallerySlides && op.gallerySlides.length > 1) {
     const prefix = op.captionPrefix?.trim() ? `${op.captionPrefix.trim()} ` : "";
     const fullCaption =
@@ -137,6 +153,7 @@ function formatEmbedBlock(op: VisualInsertOperation): string[] {
     const data: VisualGalleryData = {
       concept: op.concept?.trim() || "Visual Study Aid",
       ...(fullCaption ? { caption: fullCaption } : {}),
+      ...(explanation ? { explanation } : {}),
       widthPx: width,
       activeIndex: safeIdx,
       includeSourceLinks: Boolean(op.includeSourceLinks),
@@ -151,7 +168,11 @@ function formatEmbedBlock(op: VisualInsertOperation): string[] {
     return ["```visual-gallery", JSON.stringify(data, null, 2), "```"];
   }
 
-  return formatSingleImageQuote(op);
+  const singleLines = formatSingleImageQuote(op);
+  if (singleLines.length > 0 && explanation) {
+    return [...singleLines, "", ...buildExplanationCalloutLines(explanation, "Why this visual")];
+  }
+  return singleLines;
 }
 
 function isHorizontalRule(line: string): boolean {
