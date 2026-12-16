@@ -44,6 +44,7 @@ import {
   type VisualInsertOperation,
 } from "./visualInserter";
 import {
+  ImageZoomModal,
   attachNativeImageFallback,
   hasImageInDataTransfer,
   renderVisualGalleryBlock,
@@ -308,40 +309,64 @@ export default class PlatoReaderPlugin extends Plugin {
         }
 
         const dropHost = (img.closest(".image-embed") as HTMLElement | null) ?? img;
-        if (dropHost.dataset.platoDropBound === "1") continue;
-        dropHost.dataset.platoDropBound = "1";
+        if (dropHost.dataset.platoDropBound !== "1") {
+          dropHost.dataset.platoDropBound = "1";
 
-        dropHost.addEventListener("dragover", (e: DragEvent) => {
-          if (!hasImageInDataTransfer(e.dataTransfer, true)) return;
-          e.preventDefault();
-          e.stopPropagation();
-          if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
-          dropHost.classList.add("vni-img-drop-target");
-        });
-        dropHost.addEventListener("dragleave", (e: DragEvent) => {
-          const related = e.relatedTarget as Node | null;
-          if (related && dropHost.contains(related)) return;
-          dropHost.classList.remove("vni-img-drop-target");
-        });
-        dropHost.addEventListener("drop", async (e: DragEvent) => {
-          if (!hasImageInDataTransfer(e.dataTransfer, true)) return;
-          e.preventDefault();
-          e.stopPropagation();
-          dropHost.classList.remove("vni-img-drop-target");
+          dropHost.addEventListener("dragover", (e: DragEvent) => {
+            if (!hasImageInDataTransfer(e.dataTransfer, true)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+            dropHost.classList.add("vni-img-drop-target");
+          });
+          dropHost.addEventListener("dragleave", (e: DragEvent) => {
+            const related = e.relatedTarget as Node | null;
+            if (related && dropHost.contains(related)) return;
+            dropHost.classList.remove("vni-img-drop-target");
+          });
+          dropHost.addEventListener("drop", async (e: DragEvent) => {
+            if (!hasImageInDataTransfer(e.dataTransfer, true)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            dropHost.classList.remove("vni-img-drop-target");
 
-          const abstract = this.app.vault.getAbstractFileByPath(ctx.sourcePath);
-          if (!(abstract instanceof TFile)) return;
-          const section = ctx.getSectionInfo(el);
-          const hintLine = section?.lineStart ?? 0;
-          const srcAttr = dropHost.getAttribute("src") || src;
-          await this.mergeDroppedDataTransferIntoFile(
-            abstract,
-            hintLine,
-            e.dataTransfer,
-            this.extractSrcMatchHint(srcAttr, img),
-            true,
-          );
-        });
+            const abstract = this.app.vault.getAbstractFileByPath(ctx.sourcePath);
+            if (!(abstract instanceof TFile)) return;
+            const section = ctx.getSectionInfo(el);
+            const hintLine = section?.lineStart ?? 0;
+            const srcAttr = dropHost.getAttribute("src") || src;
+            await this.mergeDroppedDataTransferIntoFile(
+              abstract,
+              hintLine,
+              e.dataTransfer,
+              this.extractSrcMatchHint(srcAttr, img),
+              true,
+            );
+          });
+        }
+
+        if (img.dataset.platoZoomBound !== "1" && !img.closest(".markdown-source-view")) {
+          img.dataset.platoZoomBound = "1";
+          img.style.cursor = "zoom-in";
+          img.addEventListener("click", (e: MouseEvent) => {
+            if (e.defaultPrevented || e.metaKey || e.ctrlKey) return;
+            const scope = img.closest(".markdown-rendered") ?? el;
+            const allNoteImgs = Array.from(scope.querySelectorAll<HTMLImageElement>("img")).filter(
+              (node) => !node.classList.contains("vni-gallery-img") && (node.currentSrc || node.getAttribute("src")),
+            );
+            const slides = (allNoteImgs.length > 0 ? allNoteImgs : [img]).map((node) => ({
+              url: node.getAttribute("src") || node.currentSrc,
+              title: node.getAttribute("alt") || undefined,
+            }));
+            const idx = Math.max(0, allNoteImgs.indexOf(img));
+            const title =
+              this.app.vault.getAbstractFileByPath(ctx.sourcePath)?.name?.replace(/\.md$/i, "") ||
+              "Note Image";
+            e.preventDefault();
+            e.stopPropagation();
+            new ImageZoomModal(this.app, slides, title, idx).open();
+          });
+        }
       }
 
       decorateMermaidDiagrams(this.app, el);

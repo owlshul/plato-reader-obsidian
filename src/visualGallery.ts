@@ -165,11 +165,23 @@ export function attachNativeImageFallback(
   }
 }
 
-class ImageZoomModal extends Modal {
+export class ImageZoomModal extends Modal {
   private readonly slides: GallerySlide[];
   private readonly concept: string;
   private idx: number;
   private readonly onChangeIndex?: (newIdx: number) => void;
+  private zoomMode: "fit" | number = "fit";
+  private stageEl!: HTMLDivElement;
+  private imgEl!: HTMLImageElement;
+  private zoomReadoutEl!: HTMLSpanElement;
+  private titleElRef!: HTMLSpanElement;
+  private sourceLinkEl: HTMLAnchorElement | null = null;
+  private captionBarEl!: HTMLDivElement;
+  private thumbButtons: HTMLButtonElement[] = [];
+  private onKeyDownHandler: ((e: KeyboardEvent) => void) | null = null;
+  private onWinMouseMove: ((e: MouseEvent) => void) | null = null;
+  private onWinMouseUp: (() => void) | null = null;
+  private onWinResize: (() => void) | null = null;
 
   constructor(
     app: App,
@@ -187,66 +199,350 @@ class ImageZoomModal extends Modal {
 
   onOpen(): void {
     this.modalEl.addClass("vni-zoom-modal");
-    this.renderZoomed();
-  }
-
-  private renderZoomed(): void {
     const { contentEl } = this;
     contentEl.empty();
+
+    const wrap = contentEl.createDiv({ cls: "vni-zoom-wrap" });
+
+    // ─── Top Bar ───
+    const topBar = wrap.createDiv({ cls: "vni-zoom-top" });
+    this.titleElRef = topBar.createSpan({ cls: "vni-zoom-title" });
+
+    const controls = topBar.createDiv({ cls: "vni-zoom-controls" });
+    const zoomOutBtn = controls.createEl("button", {
+      cls: "vni-zoom-ctrl-btn",
+      attr: { type: "button", title: "Zoom out (-)", "aria-label": "Zoom out" },
+    });
+    setIcon(zoomOutBtn, "zoom-out");
+
+    this.zoomReadoutEl = controls.createSpan({ cls: "vni-zoom-readout", text: "Fit" });
+
+    const zoomInBtn = controls.createEl("button", {
+      cls: "vni-zoom-ctrl-btn",
+      attr: { type: "button", title: "Zoom in (+)", "aria-label": "Zoom in" },
+    });
+    setIcon(zoomInBtn, "zoom-in");
+
+    const fitBtn = controls.createEl("button", {
+      cls: "vni-zoom-ctrl-btn is-text",
+      text: "Fit",
+      attr: { type: "button", title: "Fit image to screen (0)" },
+    });
+
+    const actualBtn = controls.createEl("button", {
+      cls: "vni-zoom-ctrl-btn is-text",
+      text: "100%",
+      attr: { type: "button", title: "Actual pixel size" },
+    });
+
+    this.sourceLinkEl = controls.createEl("a", {
+      cls: "vni-zoom-ctrl-btn is-link",
+      attr: { target: "_blank", rel: "noopener noreferrer", title: "Open source page" },
+    });
+    setIcon(this.sourceLinkEl, "external-link");
+
+    const closeBtn = controls.createEl("button", {
+      cls: "vni-zoom-ctrl-btn is-close",
+      attr: { type: "button", title: "Close (Esc)", "aria-label": "Close" },
+    });
+    setIcon(closeBtn, "x");
+
+    // ─── Stage + Overlay Prev/Next Arrows ───
+    const stageShell = wrap.createDiv({ cls: "vni-zoom-stage-shell" });
+    this.stageEl = stageShell.createDiv({ cls: "vni-zoom-stage" });
+
+    if (this.slides.length > 1) {
+      const prevArrow = stageShell.createEl("button", {
+        cls: "vni-zoom-arrow vni-zoom-arrow-prev",
+        attr: { type: "button", title: "Previous image (Left Arrow)", "aria-label": "Previous image" },
+      });
+      setIcon(prevArrow, "chevron-left");
+      prevArrow.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.step(-1);
+      });
+
+      const nextArrow = stageShell.createEl("button", {
+        cls: "vni-zoom-arrow vni-zoom-arrow-next",
+        attr: { type: "button", title: "Next image (Right Arrow)", "aria-label": "Next image" },
+      });
+      setIcon(nextArrow, "chevron-right");
+      nextArrow.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.step(1);
+      });
+    }
+
+    this.captionBarEl = wrap.createDiv({ cls: "vni-zoom-caption" });
+
+    // ─── Bottom Thumbnail Strip ───
+    if (this.slides.length > 1) {
+      const strip = wrap.createDiv({ cls: "vni-zoom-strip" });
+      this.thumbButtons = this.slides.map((s, i) => {
+        const tb = strip.createEl("button", {
+          cls: "vni-zoom-thumb-btn",
+          attr: {
+            type: "button",
+            title: s.title || `Image ${i + 1}`,
+            "aria-label": `View image ${i + 1}`,
+          },
+        });
+        const thumbSrc = resolveSlideSrc(this.app, s.thumbnailUrl || s.url);
+        tb.createEl("img", {
+          cls: "vni-zoom-thumb-img",
+          attr: { src: thumbSrc, alt: s.title || `${i + 1}`, referrerpolicy: "no-referrer" },
+        });
+        tb.addEventListener("click", () => {
+          this.goTo(i);
+        });
+        return tb;
+      });
+    }
+
+    const stepZoom = (delta: number) => {
+      const current = this.zoomMode === "fit" ? this.computeFitScale() : this.zoomMode;
+      const next = Math.max(0.25, Math.min(4.0, Math.round((current + delta) * 100) / 100));
+      this.zoomMode = next;
+      this.applyZoom();
+    };
+
+    zoomInBtn.addEventListener("click", () => stepZoom(0.25));
+    zoomOutBtn.addEventListener("click", () => stepZoom(-0.25));
+    fitBtn.addEventListener("click", () => {
+      this.zoomMode = "fit";
+      this.applyZoom();
+    });
+    actualBtn.addEventListener("click", () => {
+      this.zoomMode = 1;
+      this.applyZoom();
+    });
+    closeBtn.addEventListener("click", () => this.close());
+
+    this.stageEl.addEventListener("dblclick", () => {
+      this.zoomMode = this.zoomMode === "fit" ? 2.0 : "fit";
+      this.applyZoom();
+    });
+
+    this.stageEl.addEventListener(
+      "wheel",
+      (e: WheelEvent) => {
+        if (!e.ctrlKey && !e.metaKey) return;
+        e.preventDefault();
+        stepZoom(e.deltaY < 0 ? 0.15 : -0.15);
+      },
+      { passive: false },
+    );
+
+    // Drag-to-pan on desktop when zoomed
+    let dragging = false;
+    let startX = 0;
+    let startY = 0;
+    let startScrollLeft = 0;
+    let startScrollTop = 0;
+
+    this.stageEl.addEventListener("mousedown", (e: MouseEvent) => {
+      if (e.button !== 0 || this.zoomMode === "fit") return;
+      dragging = true;
+      startX = e.clientX;
+      startY = e.clientY;
+      startScrollLeft = this.stageEl.scrollLeft;
+      startScrollTop = this.stageEl.scrollTop;
+      this.stageEl.addClass("is-panning");
+    });
+
+    this.onWinMouseMove = (e: MouseEvent) => {
+      if (!dragging) return;
+      this.stageEl.scrollLeft = startScrollLeft - (e.clientX - startX);
+      this.stageEl.scrollTop = startScrollTop - (e.clientY - startY);
+    };
+    this.onWinMouseUp = () => {
+      if (!dragging) return;
+      dragging = false;
+      this.stageEl.removeClass("is-panning");
+    };
+    this.onWinResize = () => {
+      if (this.zoomMode === "fit") this.applyZoom();
+    };
+
+    // Swipe left/right to navigate when in Fit mode
+    let touchStartX = 0;
+    let touchStartY = 0;
+    this.stageEl.addEventListener(
+      "touchstart",
+      (e) => {
+        const t = e.changedTouches[0];
+        if (!t) return;
+        touchStartX = t.clientX;
+        touchStartY = t.clientY;
+      },
+      { passive: true },
+    );
+    this.stageEl.addEventListener(
+      "touchend",
+      (e) => {
+        if (this.slides.length <= 1 || this.zoomMode !== "fit") return;
+        const t = e.changedTouches[0];
+        if (!t) return;
+        const dx = t.clientX - touchStartX;
+        const dy = t.clientY - touchStartY;
+        if (Math.abs(dx) >= 44 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+          this.step(dx < 0 ? 1 : -1);
+        }
+      },
+      { passive: true },
+    );
+
+    this.onKeyDownHandler = (e: KeyboardEvent) => {
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        this.step(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        this.step(1);
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        stepZoom(0.25);
+      } else if (e.key === "-") {
+        e.preventDefault();
+        stepZoom(-0.25);
+      } else if (e.key === "0") {
+        e.preventDefault();
+        this.zoomMode = "fit";
+        this.applyZoom();
+      }
+    };
+
+    window.addEventListener("mousemove", this.onWinMouseMove);
+    window.addEventListener("mouseup", this.onWinMouseUp);
+    window.addEventListener("resize", this.onWinResize);
+    window.addEventListener("keydown", this.onKeyDownHandler);
+
+    this.renderSlideContent();
+  }
+
+  private step(delta: number): void {
+    if (this.slides.length <= 1) return;
+    this.goTo((this.idx + delta + this.slides.length) % this.slides.length);
+  }
+
+  private goTo(newIdx: number): void {
+    this.idx = Math.max(0, Math.min(newIdx, this.slides.length - 1));
+    this.zoomMode = "fit";
+    this.onChangeIndex?.(this.idx);
+    this.renderSlideContent();
+  }
+
+  private computeFitScale(): number {
+    const natW = this.imgEl?.naturalWidth || 800;
+    const natH = this.imgEl?.naturalHeight || 600;
+    const rect = this.stageEl.getBoundingClientRect();
+    const availW = Math.max(240, rect.width - 28);
+    const availH = Math.max(200, rect.height - 28);
+    return Math.max(0.2, Math.min(3.0, Math.min(availW / natW, availH / natH)));
+  }
+
+  private applyZoom(): void {
+    if (!this.imgEl || !this.imgEl.isConnected) return;
+    const natW = this.imgEl.naturalWidth;
+    const natH = this.imgEl.naturalHeight;
+
+    if (this.zoomMode === "fit") {
+      this.imgEl.style.width = "";
+      this.imgEl.style.height = "";
+      this.imgEl.style.maxWidth = "100%";
+      this.imgEl.style.maxHeight = "100%";
+      this.stageEl.removeClass("is-zoomed");
+      if (natW > 0 && natH > 0) {
+        const fitPct = Math.round(this.computeFitScale() * 100);
+        this.zoomReadoutEl.setText(`Fit (${fitPct}%)`);
+      } else {
+        this.zoomReadoutEl.setText("Fit");
+      }
+      return;
+    }
+
+    if (natW > 0 && natH > 0) {
+      this.imgEl.style.maxWidth = "none";
+      this.imgEl.style.maxHeight = "none";
+      this.imgEl.style.width = `${Math.round(natW * this.zoomMode)}px`;
+      this.imgEl.style.height = `${Math.round(natH * this.zoomMode)}px`;
+    } else {
+      this.imgEl.style.maxWidth = "none";
+      this.imgEl.style.maxHeight = "none";
+      this.imgEl.style.width = `${Math.round(this.zoomMode * 100)}%`;
+      this.imgEl.style.height = "auto";
+    }
+    this.stageEl.addClass("is-zoomed");
+    this.zoomReadoutEl.setText(`${Math.round(this.zoomMode * 100)}%`);
+  }
+
+  private renderSlideContent(): void {
     const slide = this.slides[this.idx];
     if (!slide) return;
 
-    const wrap = contentEl.createDiv({ cls: "vni-zoom-wrap" });
-    const topBar = wrap.createDiv({ cls: "vni-zoom-top" });
-    topBar.createSpan({
-      text: `${this.concept} (${this.idx + 1} / ${this.slides.length})`,
-      cls: "vni-zoom-title",
+    const countTag = this.slides.length > 1 ? ` (${this.idx + 1} / ${this.slides.length})` : "";
+    this.titleElRef.setText(`${this.concept}${countTag}`);
+
+    if (this.sourceLinkEl) {
+      if (slide.sourcePageUrl) {
+        this.sourceLinkEl.href = slide.sourcePageUrl;
+        this.sourceLinkEl.style.display = "inline-flex";
+      } else {
+        this.sourceLinkEl.style.display = "none";
+      }
+    }
+
+    this.captionBarEl.setText(slide.title?.trim() || "");
+    this.captionBarEl.style.display = slide.title?.trim() ? "block" : "none";
+
+    this.thumbButtons.forEach((btn, i) => {
+      btn.toggleClass("is-active", i === this.idx);
+    });
+    this.thumbButtons[this.idx]?.scrollIntoView({
+      behavior: "smooth",
+      block: "nearest",
+      inline: "nearest",
     });
 
-    const rightBtns = topBar.createDiv({ cls: "vni-zoom-top-btns" });
-    if (slide.sourcePageUrl) {
-      rightBtns.createEl("a", {
-        text: "Open site ↗",
-        href: slide.sourcePageUrl,
-        cls: "vni-source-link",
-        attr: { target: "_blank", rel: "noopener noreferrer" },
-      });
-    }
-    const closeBtn = rightBtns.createEl("button", { text: "Close", attr: { type: "button" } });
-    closeBtn.addEventListener("click", () => this.close());
-
-    const imgStage = wrap.createDiv({ cls: "vni-zoom-stage" });
+    this.stageEl.empty();
     const resolvedMain = resolveSlideSrc(this.app, slide.url);
     const resolvedThumb = slide.thumbnailUrl ? resolveSlideSrc(this.app, slide.thumbnailUrl) : undefined;
-    const img = imgStage.createEl("img", {
+    this.imgEl = this.stageEl.createEl("img", {
       cls: "vni-zoom-img",
       attr: {
         src: resolvedMain,
         alt: slide.title || this.concept,
         referrerpolicy: "no-referrer",
         loading: "eager",
+        draggable: "false",
       },
     });
-    attachNativeImageFallback(img, resolvedMain, {
+    this.imgEl.addEventListener("load", () => this.applyZoom());
+    attachNativeImageFallback(this.imgEl, resolvedMain, {
       thumbnailUrl: resolvedThumb,
       sourcePageUrl: slide.sourcePageUrl,
     });
+    window.requestAnimationFrame(() => this.applyZoom());
+  }
 
-    if (this.slides.length > 1) {
-      const nav = wrap.createDiv({ cls: "vni-zoom-nav" });
-      const prev = nav.createEl("button", { text: "‹ Prev", attr: { type: "button" } });
-      const next = nav.createEl("button", { text: "Next ›", attr: { type: "button" } });
-      prev.addEventListener("click", () => {
-        this.idx = (this.idx - 1 + this.slides.length) % this.slides.length;
-        this.onChangeIndex?.(this.idx);
-        this.renderZoomed();
-      });
-      next.addEventListener("click", () => {
-        this.idx = (this.idx + 1) % this.slides.length;
-        this.onChangeIndex?.(this.idx);
-        this.renderZoomed();
-      });
+  onClose(): void {
+    if (this.onKeyDownHandler) {
+      window.removeEventListener("keydown", this.onKeyDownHandler);
+      this.onKeyDownHandler = null;
     }
+    if (this.onWinMouseMove) {
+      window.removeEventListener("mousemove", this.onWinMouseMove);
+      this.onWinMouseMove = null;
+    }
+    if (this.onWinMouseUp) {
+      window.removeEventListener("mouseup", this.onWinMouseUp);
+      this.onWinMouseUp = null;
+    }
+    if (this.onWinResize) {
+      window.removeEventListener("resize", this.onWinResize);
+      this.onWinResize = null;
+    }
+    this.contentEl.empty();
   }
 }
 

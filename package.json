@@ -1,6 +1,6 @@
 {
   "name": "plato-reader-obsidian",
-  "version": "3.2.2",
+  "version": "3.2.3",
   "description": "Minimalist context-aware reading & explanation add-on for Obsidian, matching PlatoReader.",
   "main": "main.js",
   "scripts": {
