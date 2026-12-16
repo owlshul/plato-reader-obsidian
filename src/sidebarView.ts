@@ -355,7 +355,7 @@ function extractCarouselSectionsFromRoot(root) {
       const seenTexts = new Set();
 
       for (const el of textEls) {
-        if (el.closest("button, nav, header, footer, table, figure, [role='button'], [aria-hidden='true'], [data-vni-note-btn], [data-vni-img-bar]")) continue;
+        if (el.closest("button, nav, header, footer, table, figure, [role='button'], [role='toolbar'], [aria-hidden='true'], [data-container-id='feedback'], [data-vni-note-bar], [data-vni-note-btn], [data-vni-img-bar]")) continue;
         if (groupEl.contains(el) || el.contains(groupEl)) continue;
         if (el.querySelector("img")) continue;
         if (isVisualHeadingEl(el)) continue;
@@ -368,7 +368,7 @@ function extractCarouselSectionsFromRoot(root) {
 
         const rawTxt = (el.innerText || "").replace(/\\s+/g, " ").replace(/^[•·]\\s*/, "").trim();
         if (rawTxt.length < 20 || rawTxt.length > 750) continue;
-        if (/^(?:AI responses may include|Generative AI is experimental|Would you like me to\\b|Learn more$|Show (?:all|more)$|View all$)/i.test(rawTxt)) continue;
+        if (/^(?:AI responses may include|Generative AI is experimental|Try without personalization|Resolving\\b|Searching\\b|Importing\\b|\\+ Note|Import Carousels|Would you like me to\\b|Learn more$|Show (?:all|more)$|View all$)/i.test(rawTxt)) continue;
 
         const normKey = rawTxt.toLowerCase().slice(0, 120);
         if (seenTexts.has(normKey)) continue;

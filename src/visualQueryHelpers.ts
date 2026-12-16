@@ -395,7 +395,7 @@ export function formatCarouselExplanationBlocks(blocks: CarouselExplanationBlock
   for (const b of blocks) {
     const clean = (b.text || "").replace(/\s+/g, " ").replace(/^[•·]\s*/, "").trim();
     if (clean.length < 18) continue;
-    if (/^(?:AI responses may include|Generative AI is experimental|Would you like me to\b|Learn more$|Show (?:all|more)$|View all$)/i.test(clean)) {
+    if (/^(?:AI responses may include|Generative AI is experimental|Try without personalization|Resolving\b|Searching\b|Importing\b|\+ Note|Import Carousels|Would you like me to\b|Learn more$|Show (?:all|more)$|View all$)/i.test(clean)) {
       continue;
     }
     const key = clean.toLowerCase().slice(0, 120);

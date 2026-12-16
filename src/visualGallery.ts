@@ -677,18 +677,6 @@ export function renderVisualGalleryBlock(
   const dotsWrap = navGroup.createDiv({ cls: "vni-gallery-dots" });
 
   const actionGroup = controls.createDiv({ cls: "vni-gallery-actions" });
-  let explainToggleBtn: HTMLButtonElement | null = null;
-  if (gallery.explanation?.trim()) {
-    explainToggleBtn = actionGroup.createEl("button", {
-      text: "Why these visuals ▾",
-      cls: "vni-gallery-action-btn is-explain-toggle",
-      attr: {
-        title: "Toggle Google AI context and bullet explanation for these images",
-        "aria-expanded": "false",
-        type: "button",
-      },
-    });
-  }
   const saveDefaultBtn = actionGroup.createEl("button", {
     text: "Add to Cover",
     cls: "vni-gallery-action-btn",
@@ -710,20 +698,34 @@ export function renderVisualGalleryBlock(
 
   const captionBox = card.createDiv({ cls: "vni-gallery-caption" });
 
-  let explainDrawer: HTMLDivElement | null = null;
-  if (explainToggleBtn && gallery.explanation?.trim()) {
+  if (gallery.explanation?.trim()) {
     const explanationMd = gallery.explanation.trim();
-    explainDrawer = card.createDiv({ cls: "vni-gallery-explain-drawer" });
+    const explainWrap = card.createDiv({ cls: "vni-gallery-explain-wrap" });
+    const explainToggleBtn = explainWrap.createEl("button", {
+      cls: "vni-gallery-explain-toggle",
+      attr: {
+        title: "Show or hide Google AI context and bullet explanation for these images",
+        "aria-expanded": "false",
+        type: "button",
+      },
+    });
+    const infoIcon = explainToggleBtn.createSpan({ cls: "vni-gallery-explain-icon" });
+    setIcon(infoIcon, "info");
+    const labelSpan = explainToggleBtn.createSpan({ text: "Why these visuals" });
+    const chevIcon = explainToggleBtn.createSpan({ cls: "vni-gallery-explain-chev" });
+    setIcon(chevIcon, "chevron-down");
+
+    const explainDrawer = explainWrap.createDiv({ cls: "vni-gallery-explain-drawer" });
     explainDrawer.style.display = "none";
     let rendered = false;
 
     explainToggleBtn.addEventListener("click", () => {
-      if (!explainDrawer || !explainToggleBtn) return;
       const opening = explainDrawer.style.display === "none";
       explainDrawer.style.display = opening ? "block" : "none";
-      explainToggleBtn.setText(opening ? "Why these visuals ▴" : "Why these visuals ▾");
-      explainToggleBtn.toggleClass("is-active", opening);
+      explainToggleBtn.toggleClass("is-open", opening);
       explainToggleBtn.setAttribute("aria-expanded", opening ? "true" : "false");
+      labelSpan.setText(opening ? "Hide context" : "Why these visuals");
+      setIcon(chevIcon, opening ? "chevron-up" : "chevron-down");
       if (opening && !rendered) {
         rendered = true;
         void MarkdownRenderer.render(

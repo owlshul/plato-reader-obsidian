@@ -2968,7 +2968,8 @@
   .vni-gallery-zoom-btn,
   .vni-gallery-size-badge,
   .vni-gallery-drop-overlay,
-  .plato-mermaid-fs-btn {
+  .plato-mermaid-fs-btn,
+  .vni-gallery-explain-toggle {
     display: none !important;
   }
 
@@ -3252,7 +3253,45 @@
   }
 }
 
+.vni-gallery-explain-wrap {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.vni-gallery-explain-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+
+.vni-gallery-explain-toggle:hover,
+.vni-gallery-explain-toggle.is-open {
+  color: var(--text-normal);
+  border-color: var(--interactive-accent);
+  background: var(--background-primary);
+}
+
+.vni-gallery-explain-icon svg,
+.vni-gallery-explain-chev svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+}
+
 .vni-gallery-explain-drawer {
+  width: 100%;
   margin-top: 8px;
   padding: 10px 14px;
   border: 1px solid var(--background-modifier-border);
