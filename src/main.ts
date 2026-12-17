@@ -1878,17 +1878,22 @@ export default class PlatoReaderPlugin extends Plugin {
     }
   }
 
-  private async replaceFileContentWithUndoSupport(file: TFile, nextContent: string): Promise<void> {
+  private async flushActiveMarkdownViewIfEditing(file: TFile): Promise<void> {
     const mdLeaves = this.app.workspace.getLeavesOfType("markdown");
     const matchingLeaf = mdLeaves.find((l) => (l.view as MarkdownView).file?.path === file.path);
-    const editor = (matchingLeaf?.view as MarkdownView | undefined)?.editor;
-    if (editor) {
-      const lastLine = Math.max(0, editor.lineCount() - 1);
-      const lastLineLen = editor.getLine(lastLine).length;
-      editor.replaceRange(nextContent, { line: 0, ch: 0 }, { line: lastLine, ch: lastLineLen });
-      return;
+    const mdView = matchingLeaf?.view as (MarkdownView & { save?: () => Promise<void> }) | undefined;
+    if (mdView && mdView.getMode() === "source" && typeof mdView.save === "function") {
+      try {
+        await mdView.save();
+      } catch {
+        // Proceed with vault.process fallback even if view save hook is unavailable
+      }
     }
-    await this.app.vault.modify(file, nextContent);
+  }
+
+  private async replaceFileContentWithUndoSupport(file: TFile, nextContent: string): Promise<void> {
+    await this.flushActiveMarkdownViewIfEditing(file);
+    await this.app.vault.process(file, () => nextContent);
   }
 
   private async autoformatActiveNote(
@@ -2036,8 +2041,10 @@ export default class PlatoReaderPlugin extends Plugin {
       throw new Error(sanitized.error || "Could not generate valid Mermaid syntax.");
     }
 
-    const updated = insertMermaidAtTopOfNote(rawText, sanitized.fencedMarkdown);
-    await this.replaceFileContentWithUndoSupport(file, updated);
+    await this.flushActiveMarkdownViewIfEditing(file);
+    await this.app.vault.process(file, (current) =>
+      insertMermaidAtTopOfNote(current, sanitized.fencedMarkdown),
+    );
     this.scheduleMermaidScan();
     new Notice(`Inserted Mind Map at the top of "${file.basename}".`);
     return { mermaidMarkdown: sanitized.fencedMarkdown, noteTitle: file.basename };
@@ -2110,15 +2117,15 @@ export default class PlatoReaderPlugin extends Plugin {
         throw new Error(sanitized.error || "Generated Mermaid syntax was invalid.");
       }
 
-      const freshNoteText = await this.readCurrentFileText(file);
-      const updated = insertMermaidAfterSelection({
-        noteText: freshNoteText,
-        selection: captured.text,
-        fencedMermaid: sanitized.fencedMarkdown,
-        headingLineIndex: extracted.isHeadingSelection ? extracted.headingLineIndex : null,
-      });
-
-      await this.replaceFileContentWithUndoSupport(file, updated);
+      await this.flushActiveMarkdownViewIfEditing(file);
+      await this.app.vault.process(file, (current) =>
+        insertMermaidAfterSelection({
+          noteText: current,
+          selection: captured.text,
+          fencedMermaid: sanitized.fencedMarkdown,
+          headingLineIndex: extracted.isHeadingSelection ? extracted.headingLineIndex : null,
+        }),
+      );
       this.scheduleMermaidScan();
       new Notice(`Added "${extracted.title}" flowchart to "${file.basename}".`);
       return {
