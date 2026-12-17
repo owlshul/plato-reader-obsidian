@@ -3393,7 +3393,7 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  opacity: 0.72;
+  opacity: 0.28;
   z-index: 6;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
   transition: opacity 0.14s ease, color 0.14s ease, background-color 0.14s ease;
@@ -3552,9 +3552,8 @@
 }
 
 /* Readr Sepia light-mode Mermaid SVG rules mirrored cleanly inside fullscreen modal */
-.theme-light .plato-mermaid-modal .mermaid svg .node :is(rect, polygon, circle, ellipse, path),
-.theme-light .plato-mermaid-modal .mermaid svg :is(.basic.label-container, .label-container, .actor),
-.theme-light .plato-mermaid-modal .mermaid svg [class^="section-"] :is(rect, path) {
+.theme-light .plato-mermaid-modal .mermaid:not([data-colored="true"]) svg .node :is(rect, polygon, circle, ellipse, path),
+.theme-light .plato-mermaid-modal .mermaid:not([data-colored="true"]) svg :is(.basic.label-container, .label-container, .actor) {
   fill: var(--mermaid-surface, #ebe3d6);
   stroke: var(--mermaid-border-color, #c4b49f);
   stroke-width: 1.25px;

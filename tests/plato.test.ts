@@ -757,7 +757,7 @@ test("note studio helpers preserve blocks/frontmatter, enforce retention, and in
   assert.equal(centeredMindmap.valid, true);
   assert.ok(centeredMindmap.code.includes('root(("Politics and Theory"))'));
   assert.ok(centeredMindmap.code.includes('n1["What is Politics (Power)"]'));
-  assert.ok(centeredMindmap.code.includes("cScale0"));
+  assert.equal(centeredMindmap.code.includes("%%{init:"), false);
 
   const atTop = insertMermaidAtTopOfNote(raw, diagram.fencedMarkdown);
   assert.ok(atTop.indexOf("```mermaid") > atTop.indexOf("tags: [psir, plato]"));

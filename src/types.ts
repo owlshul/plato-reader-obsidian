@@ -224,21 +224,22 @@ Rules:
 3. Preserve exact URLs, wikilinks, tags, and code blocks verbatim.
 4. Return ONLY the formatted Markdown body with no intro commentary or closing notes.`;
 
-export const DEFAULT_MERMAID_MINDMAP_PROMPT = `Create ONE clean, centered, detailed yet compact Mermaid \`mindmap\` that helps a student immediately grasp and revise how ideas, mechanisms, thinkers/articles, and contrasts fit together—NOT a dry heading list and NOT an overly long or tangled diagram.
-Rules:
-1. Output ONLY a single fenced \`\`\`mermaid block starting with \`mindmap\`.
-2. Use a centered root node: \`  root(("Short Topic Title"))\` with strict 2-space indentation per level and unique node IDs (\`n1\`, \`n2\`, ...):
-   \`\`\`mermaid
-   mindmap
-     root(("Main Concept"))
-       n1["Pillar One"]
-         n2["Key argument or mechanism"]
-         n3["Thinker / Article · point"]
-   \`\`\`
-3. Keep it balanced and scannable so it stays centered (not ultra-tall or ultra-wide):
-   - Whole note: 4–6 main branches around root, 2–4 sub-points each (~18–28 nodes total).
-   - Single topic/heading: 3–4 main branches, 2–3 sub-points each (~10–16 nodes total).
-4. Always wrap labels in double quotes inside square brackets \`n1["..."]\` (3–7 crisp words max per node) so colons or parentheses never break syntax. Max depth 3 (root -> branch -> leaf, occasionally 1 short sub-leaf).`;
+export const DEFAULT_MERMAID_MINDMAP_PROMPT = `Create ONE clean, radial, centered Mermaid \`mindmap\` that looks highly readable on a normal note page (like a balanced 4:3 revision map—NOT wide flat flowcharts and NOT tall stretched trees).
+Exact Format (follow verbatim):
+\`\`\`mermaid
+mindmap
+  root(("Core Topic Title"))
+    node1["Branch Pillar 1"]
+      node2["Concise point (Thinker / Term)"]
+      node3["Core mechanism in 3-6 words"]
+    node4["Branch Pillar 2"]
+      node5["Key contrast or article"]
+\`\`\`
+Strict Layout Rules:
+1. Output ONLY a single fenced \`\`\`mermaid block starting directly with \`mindmap\` (NO \`%%{init:...}%%\` line).
+2. Always use \`  root(("2-4 word title"))\` and strictly **2 levels below root** (\`root\` -> main branches -> concise leaf nodes). Never go deeper than 2 levels under root so branches radiate cleanly left & right around the center.
+3. Whole note: **4–5 main branches**, **3–5 crisp leaves each**. Single heading/topic: **3–4 main branches**, **2–4 crisp leaves each**.
+4. Keep every label short & scannable (**2–6 words**, e.g. \`node7["Arendt (Freedom, Natality)"]\`) inside \`nodeN["..."]\` double quotes so boxes stay compact and readable without shrinking font size.`;
 
 export type SelectionPillActionType = "explain" | "images" | "ai-mode" | "flowchart" | "custom_prompt";
 

@@ -1002,10 +1002,11 @@ export default class PlatoReaderPlugin extends Plugin {
       changed = true;
     }
 
-    if (!this.settings.migratedMindmapPromptDefault) {
+    if (!this.settings.migratedMindmapPromptDefault || this.settings.noteMermaidPrompt?.startsWith("Create ONE clean, centered, detailed yet compact Mermaid")) {
       if (
         !this.settings.noteMermaidPrompt?.trim() ||
-        this.settings.noteMermaidPrompt.startsWith("Create ONE simple, vivid, exam-replicable, colorful Mermaid visual mind-map flowchart")
+        this.settings.noteMermaidPrompt.startsWith("Create ONE simple, vivid, exam-replicable, colorful Mermaid visual mind-map flowchart") ||
+        this.settings.noteMermaidPrompt.startsWith("Create ONE clean, centered, detailed yet compact Mermaid")
       ) {
         this.settings.noteMermaidPrompt = DEFAULT_MERMAID_MINDMAP_PROMPT;
       }
@@ -2021,7 +2022,7 @@ export default class PlatoReaderPlugin extends Plugin {
     const systemPrompt = (this.settings.noteMermaidPrompt ?? "").trim() || DEFAULT_MERMAID_MINDMAP_PROMPT;
     const res = await this.aiService.runDirectPrompt({
       systemPrompt,
-      userPrompt: `Note Title: ${file.basename}\n\nBuild one centered, detailed yet compact Mermaid mindmap (\`mindmap\` with \`root(("${file.basename}"))\`) capturing key concepts, arguments, thinkers/articles, and contrasts for these notes:\n\n"""\n${contentForPrompt}\n"""`,
+      userPrompt: `Note Title: ${file.basename}\n\nBuild one centered, radial Mermaid \`mindmap\` (4–5 branches around a short 2–5 word \`root(("..."))\`, strictly 2 levels deep with 3–5 crisp 2–6 word leaves per branch) capturing concepts, arguments, thinkers/articles, and contrasts—NOT a deep narrow tree or wide flowchart:\n\n"""\n${contentForPrompt}\n"""`,
       settings: this.settings,
       temperatureOverride: 0.25,
     });
