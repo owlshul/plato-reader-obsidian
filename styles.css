@@ -123,7 +123,7 @@
   padding-bottom: 50px;
 }
 
-.plato-popover.is-overlay-chrome .plato-bottom-dock {
+.plato-popover.is-overlay-chrome .plato-popover-bottom-dock {
   position: absolute;
   left: 0;
   right: 0;
@@ -136,13 +136,13 @@
   will-change: transform, opacity;
 }
 
-.plato-popover.is-overlay-chrome .plato-bottom-dock .plato-bottom-bar {
+.plato-popover.is-overlay-chrome .plato-popover-bottom-dock .plato-bottom-bar {
   margin-top: 0;
   padding-top: 0;
   border-top: none;
 }
 
-.plato-popover.is-overlay-chrome .plato-bottom-dock .plato-doubt-bar {
+.plato-popover.is-overlay-chrome .plato-popover-bottom-dock .plato-doubt-bar {
   margin-top: 0;
   margin-bottom: 6px;
   padding-top: 0;
@@ -155,7 +155,7 @@
   pointer-events: none;
 }
 
-.plato-popover.is-overlay-chrome.is-chrome-hidden .plato-bottom-dock {
+.plato-popover.is-overlay-chrome.is-chrome-hidden .plato-popover-bottom-dock {
   transform: translateY(100%);
   opacity: 0;
   pointer-events: none;
@@ -350,6 +350,8 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
+  overflow-anchor: none;
   font-size: 13.5px;
   line-height: 1.55;
   padding-right: 4px;
@@ -738,7 +740,7 @@
   padding-bottom: 48px;
 }
 
-.plato-popover.is-mobile.is-overlay-chrome .plato-bottom-dock {
+.plato-popover.is-mobile.is-overlay-chrome .plato-popover-bottom-dock {
   padding: 5px 10px 6px;
 }
 

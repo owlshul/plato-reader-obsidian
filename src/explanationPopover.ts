@@ -262,7 +262,7 @@ export class ExplanationPopover {
       if (this.isInteractiveDragExclusion(target) || this.isOnScrollbar(target, e.clientX)) {
         return;
       }
-      const inChromeBar = Boolean(target?.closest(".plato-popover-header, .plato-bottom-dock"));
+      const inChromeBar = Boolean(target?.closest(".plato-popover-header, .plato-popover-bottom-dock"));
       if (!inChromeBar && !e.altKey && this.isPointOverText(e.clientX, e.clientY)) {
         return;
       }
@@ -278,7 +278,7 @@ export class ExplanationPopover {
         if (this.resizeActive) return;
         const target = e.target as HTMLElement | null;
         if (this.isInteractiveDragExclusion(target)) return;
-        if (!target?.closest(".plato-popover-header, .plato-bottom-dock, .plato-loading-box")) {
+        if (!target?.closest(".plato-popover-header, .plato-popover-bottom-dock, .plato-loading-box")) {
           return;
         }
         const touch = e.touches[0];
@@ -695,7 +695,7 @@ export class ExplanationPopover {
 
     const doubtThread = scrollArea.createDiv({ cls: "plato-doubt-thread" });
 
-    const bottomDock = this.bodyEl.createDiv({ cls: "plato-bottom-dock" });
+    const bottomDock = this.bodyEl.createDiv({ cls: "plato-popover-bottom-dock" });
     const doubtBar = bottomDock.createDiv({ cls: "plato-doubt-bar" });
     doubtBar.style.display = "none";
 
@@ -921,11 +921,12 @@ export class ExplanationPopover {
     let lastScrollTop = 0;
     let downDist = 0;
     let upDist = 0;
+    let lastChromeToggleAt = 0;
     scrollArea.addEventListener(
       "scroll",
       () => {
         const maxScroll = Math.max(0, scrollArea.scrollHeight - scrollArea.clientHeight);
-        if (maxScroll <= 8) {
+        if (maxScroll <= 48) {
           this.root.classList.remove("is-chrome-hidden");
           lastScrollTop = 0;
           downDist = 0;
@@ -936,25 +937,40 @@ export class ExplanationPopover {
         const st = Math.max(0, Math.min(scrollArea.scrollTop, maxScroll));
         const delta = st - lastScrollTop;
         lastScrollTop = st;
+        const now = Date.now();
         if (st <= 8) {
           downDist = 0;
           upDist = 0;
-          this.root.classList.remove("is-chrome-hidden");
+          if (this.root.classList.contains("is-chrome-hidden")) {
+            this.root.classList.remove("is-chrome-hidden");
+            lastChromeToggleAt = now;
+          }
           return;
         }
+        if (now - lastChromeToggleAt < 220) return;
         if (delta > 0) {
           upDist = 0;
           downDist += delta;
           const doubtOpen = doubtBar.style.display !== "none" || document.activeElement === doubtInput;
-          if (downDist > 16 && st > 20 && !this.hoveringChromeEdge && !doubtOpen) {
+          if (
+            downDist > 18 &&
+            st > 20 &&
+            !this.hoveringChromeEdge &&
+            !doubtOpen &&
+            !this.root.classList.contains("is-chrome-hidden")
+          ) {
             this.root.classList.add("is-chrome-hidden");
+            lastChromeToggleAt = now;
+            downDist = 0;
           }
         } else if (delta < 0) {
           downDist = 0;
           upDist += -delta;
-          // Require deliberate upward scroll (22px) so micro-bounce at very bottom never reveals & flickers
-          if (upDist > 22) {
+          // Ignore micro-bounce near the bottom; require deliberate upward scroll (> 24px)
+          if (upDist > 24 && this.root.classList.contains("is-chrome-hidden")) {
             this.root.classList.remove("is-chrome-hidden");
+            lastChromeToggleAt = now;
+            upDist = 0;
           }
         }
       },
