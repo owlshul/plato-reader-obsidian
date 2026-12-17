@@ -20,6 +20,7 @@ import {
 } from "./types";
 import {
   DEFAULT_AI_MODE_PROMPT_TAGS,
+  DEFAULT_NOTE_VISUALS_AI_PROMPT,
   DEFAULT_QUICK_IMAGE_TAGS,
   ImageEmbedMode,
 } from "./visualTypes";
@@ -1041,8 +1042,35 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
     this.addSectionHeading(
       parent,
       "Quick Filter Buttons & Google AI Prompts",
-      "Customize the one-tap chips shown in Visuals and Google AI Mode.",
+      "Customize the Find Visuals for Note prompt and one-tap chips shown in Visuals and Google AI Mode.",
     );
+
+    new Setting(parent)
+      .setName("Find Visuals for Note prompt (Google AI)")
+      .setDesc("Instructions sent to Google AI Mode with your full note (and outline) when clicking Find Visuals for Note.")
+      .addTextArea((ta) => {
+        ta.inputEl.rows = 4;
+        ta.inputEl.style.width = "100%";
+        ta.inputEl.style.minWidth = "260px";
+        ta
+          .setPlaceholder(DEFAULT_NOTE_VISUALS_AI_PROMPT)
+          .setValue(this.plugin.settings.visualNoteAiPrompt || DEFAULT_NOTE_VISUALS_AI_PROMPT)
+          .onChange(async (val) => {
+            this.plugin.settings.visualNoteAiPrompt = val;
+            await this.plugin.saveSettings();
+          });
+      })
+      .addExtraButton((btn) =>
+        btn
+          .setIcon("rotate-ccw")
+          .setTooltip("Reset to default prompt")
+          .onClick(async () => {
+            this.plugin.settings.visualNoteAiPrompt = DEFAULT_NOTE_VISUALS_AI_PROMPT;
+            await this.plugin.saveSettings();
+            new Notice("Find Visuals for Note prompt reset to default.");
+            this.display();
+          }),
+      );
 
     new Setting(parent)
       .setName("Quick image filter tags")

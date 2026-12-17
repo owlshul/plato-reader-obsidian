@@ -1,6 +1,7 @@
 import {
   AiModePromptTag,
   DEFAULT_AI_MODE_PROMPT_TAGS,
+  DEFAULT_NOTE_VISUALS_AI_PROMPT,
   DEFAULT_QUICK_IMAGE_TAGS,
   ImageEmbedMode,
 } from "./visualTypes";
@@ -307,6 +308,7 @@ export interface PlatoReaderSettings {
   visualQuickSearchSuffix: string;
   visualQuickSearchTags: string[];
   visualAiModePromptTags: AiModePromptTag[];
+  visualNoteAiPrompt: string;
   visualEnableWikipedia: boolean;
   visualEnableWikimedia: boolean;
   visualEnableDuckDuckGo: boolean;
@@ -369,6 +371,7 @@ export function createDefaultSettings(): PlatoReaderSettings {
     visualQuickSearchSuffix: "visual",
     visualQuickSearchTags: [...DEFAULT_QUICK_IMAGE_TAGS],
     visualAiModePromptTags: DEFAULT_AI_MODE_PROMPT_TAGS.map((t) => ({ ...t })),
+    visualNoteAiPrompt: DEFAULT_NOTE_VISUALS_AI_PROMPT,
     visualEnableWikipedia: true,
     visualEnableWikimedia: true,
     visualEnableDuckDuckGo: true,
@@ -425,6 +428,7 @@ export function applyAnshulConfig(settings: PlatoReaderSettings): void {
   settings.visualQuickSearchSuffix = fresh.visualQuickSearchSuffix;
   settings.visualQuickSearchTags = [...fresh.visualQuickSearchTags];
   settings.visualAiModePromptTags = fresh.visualAiModePromptTags.map((t) => ({ ...t }));
+  settings.visualNoteAiPrompt = fresh.visualNoteAiPrompt;
   syncLegacyFieldsFromChain(settings);
 }
 

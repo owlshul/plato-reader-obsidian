@@ -321,6 +321,16 @@ test("visual integration helpers clean AI Mode text, toggle tags, and place call
   assert.equal(wholeNotePrompt.includes("visual-gallery"), false);
   assert.equal(wholeNotePrompt.includes("https://x/y.png"), false);
 
+  const customNotePrompt = buildNoteImagesAiPrompt(
+    "Unit 3 Federalism",
+    "### Asymmetry\nIndia has 8 UTs.",
+    9500,
+    "Find strictly UPSC PYQ mindmaps and clean timeline charts:",
+  );
+  assert.ok(customNotePrompt.startsWith("Find strictly UPSC PYQ mindmaps and clean timeline charts:"));
+  const fallbackNotePrompt = buildNoteImagesAiPrompt("Unit 3 Federalism", "### Asymmetry\nIndia has 8 UTs.", 9500, "   ");
+  assert.ok(fallbackNotePrompt.startsWith("Find the best educational images"));
+
   const longNote = [
     "## Part 1: Intro",
     "Detailed paragraph ".repeat(30),

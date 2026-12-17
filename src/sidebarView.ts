@@ -3015,7 +3015,8 @@ export class PlatoSidebarView extends ItemView {
         return;
       }
       const maxNoteChars = Platform.isDesktopApp ? 9500 : 1950;
-      const prompt = buildNoteImagesAiPrompt(active.title, active.content, maxNoteChars);
+      const customPrompt = this.callbacks.getSettings().visualNoteAiPrompt;
+      const prompt = buildNoteImagesAiPrompt(active.title, active.content, maxNoteChars, customPrompt);
       new Notice(`Asking Google AI Mode for visuals matching "${active.title}"...`);
       this.understandEngine = "google";
       this.switchPrimaryMode("ai-mode", false);

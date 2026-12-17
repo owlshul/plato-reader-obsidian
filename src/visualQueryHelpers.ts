@@ -1,3 +1,5 @@
+import { DEFAULT_NOTE_VISUALS_AI_PROMPT } from "./visualTypes";
+
 export function cleanSelectionQuery(rawSelection: string, suffixWord = ""): string {
   const cleaned = rawSelection
     .replace(/```[\s\S]*?```/g, " ")
@@ -144,6 +146,7 @@ export function buildNoteImagesAiPrompt(
   noteTitle: string,
   markdownContent: string,
   maxNoteChars = 9500,
+  customInstruction?: string,
 ): string {
   let body = markdownContent;
   if (body.startsWith("---\n") || body.startsWith("---\r\n")) {
@@ -203,8 +206,10 @@ export function buildNoteImagesAiPrompt(
       : `${body.slice(0, proseBudget).trimEnd()}\n\n[Note truncated]`;
   }
 
+  const instruction = (customInstruction ?? "").trim() || DEFAULT_NOTE_VISUALS_AI_PROMPT;
+
   return [
-    "Find the best educational images, diagrams, charts, flowcharts, maps, portraits, and UPSC/study visuals that would enhance these notes and make learning deeper and clearer. Show the best matching images in your output organized by each topic in my notes:",
+    instruction,
     "",
     `Note: ${noteTitle}`,
     clipped,
