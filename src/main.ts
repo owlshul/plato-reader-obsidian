@@ -1002,15 +1002,17 @@ export default class PlatoReaderPlugin extends Plugin {
       changed = true;
     }
 
-    if (!this.settings.migratedMindmapPromptDefault || this.settings.noteMermaidPrompt?.startsWith("Create ONE clean, centered, detailed yet compact Mermaid")) {
+    if (!this.settings.migratedRadialMindmapPrompt) {
       if (
         !this.settings.noteMermaidPrompt?.trim() ||
-        this.settings.noteMermaidPrompt.startsWith("Create ONE simple, vivid, exam-replicable, colorful Mermaid visual mind-map flowchart") ||
+        this.settings.noteMermaidPrompt.includes("flowchart TD") ||
+        this.settings.noteMermaidPrompt.startsWith("Create ONE simple, vivid, exam-replicable") ||
         this.settings.noteMermaidPrompt.startsWith("Create ONE clean, centered, detailed yet compact Mermaid")
       ) {
         this.settings.noteMermaidPrompt = DEFAULT_MERMAID_MINDMAP_PROMPT;
       }
       this.settings.migratedMindmapPromptDefault = true;
+      this.settings.migratedRadialMindmapPrompt = true;
       changed = true;
     }
 
@@ -2090,7 +2092,7 @@ export default class PlatoReaderPlugin extends Plugin {
         `Note: ${file.basename}`,
         `Topic: ${extracted.title}`,
         `Selected line/heading: ${captured.text.trim()}`,
-        `Create a centered, compact, detailed yet scannable Mermaid mindmap (\`mindmap\` with \`root(("${extracted.title}"))\`) specifically for this topic (3–4 branches, 2–3 sub-points each showing core mechanism, key thinkers/cases/articles, contrasts & takeaway):`,
+        `Create a centered, radial Mermaid mindmap (\`mindmap\` with \`root(("${extracted.title}"))\`) specifically for this topic (4–5 balanced branches radiating left & right around center, strictly 2 levels below root, 2–3 crisp leaves per branch showing mechanism, thinkers/cases & takeaway):`,
         `"""\n${sourceBody}\n"""`,
       ].join("\n\n");
 

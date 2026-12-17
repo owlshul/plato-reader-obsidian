@@ -238,7 +238,7 @@ mindmap
 Strict Layout Rules:
 1. Output ONLY a single fenced \`\`\`mermaid block starting directly with \`mindmap\` (NO \`%%{init:...}%%\` line).
 2. Always use \`  root(("2-4 word title"))\` and strictly **2 levels below root** (\`root\` -> main branches -> concise leaf nodes). Never go deeper than 2 levels under root so branches radiate cleanly left & right around the center.
-3. Whole note: **4–5 main branches**, **3–5 crisp leaves each**. Single heading/topic: **3–4 main branches**, **2–4 crisp leaves each**.
+3. Both whole-note and single-heading mindmaps: use **4–5 main branches** radiating around \`root\` (**3–5 crisp leaves each** for whole note; **2–3 crisp leaves each** for a single topic) so branches split evenly left and right around the center.
 4. Keep every label short & scannable (**2–6 words**, e.g. \`node7["Arendt (Freedom, Natality)"]\`) inside \`nodeN["..."]\` double quotes so boxes stay compact and readable without shrinking font size.`;
 
 export type SelectionPillActionType = "explain" | "images" | "ai-mode" | "flowchart" | "custom_prompt";
@@ -338,6 +338,7 @@ export interface PlatoReaderSettings {
   noteMermaidPrompt: string;
   migratedFlowchartPill?: boolean;
   migratedMindmapPromptDefault?: boolean;
+  migratedRadialMindmapPrompt?: boolean;
   visualEnableWikipedia: boolean;
   visualEnableWikimedia: boolean;
   visualEnableDuckDuckGo: boolean;
