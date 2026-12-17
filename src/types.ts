@@ -224,22 +224,20 @@ Rules:
 3. Preserve exact URLs, wikilinks, tags, and code blocks verbatim.
 4. Return ONLY the formatted Markdown body with no intro commentary or closing notes.`;
 
-export const DEFAULT_MERMAID_MINDMAP_PROMPT = `Create ONE clean, radial, centered Mermaid \`mindmap\` that looks highly readable on a normal note page (like a balanced 4:3 revision map—NOT wide flat flowcharts and NOT tall stretched trees).
-Exact Format (follow verbatim):
+export const DEFAULT_MERMAID_MINDMAP_PROMPT = `Create ONE clean, radial, centered Mermaid \`mindmap\` that makes the note's concepts, logic, thinkers/cases, and contrasts effortless to visualize and revise (balanced around the center—NOT flat wide flowcharts or cramped tiny text).
+Format:
 \`\`\`mermaid
 mindmap
   root(("Core Topic Title"))
-    node1["Branch Pillar 1"]
-      node2["Concise point (Thinker / Term)"]
-      node3["Core mechanism in 3-6 words"]
-    node4["Branch Pillar 2"]
-      node5["Key contrast or article"]
+    node1["Main Branch"]
+      node2["Key point or mechanism"]
+        node3["Sub-detail / Thinker / Article"]
 \`\`\`
-Strict Layout Rules:
+Guidelines:
 1. Output ONLY a single fenced \`\`\`mermaid block starting directly with \`mindmap\` (NO \`%%{init:...}%%\` line).
-2. Always use \`  root(("2-4 word title"))\` and strictly **2 levels below root** (\`root\` -> main branches -> concise leaf nodes). Never go deeper than 2 levels under root so branches radiate cleanly left & right around the center.
-3. Both whole-note and single-heading mindmaps: use **4–5 main branches** radiating around \`root\` (**3–5 crisp leaves each** for whole note; **2–3 crisp leaves each** for a single topic) so branches split evenly left and right around the center.
-4. Keep every label short & scannable (**2–6 words**, e.g. \`node7["Arendt (Freedom, Natality)"]\`) inside \`nodeN["..."]\` double quotes so boxes stay compact and readable without shrinking font size.`;
+2. Always place the central subject in \`  root(("Short Central Title"))\` with branches radiating outward around it.
+3. Let the content decide the structure: use as many branches and nesting levels as needed—go deeper where an idea has rich mechanisms, thinkers, articles, or sub-arguments, and stay compact for simpler sections.
+4. Keep individual node labels crisp (**2–7 words** each, e.g. \`node7["Arendt (Freedom, Natality)"]\`) wrapped in \`nodeN["..."]\` double quotes so boxes remain readable without shrinking text.`;
 
 export type SelectionPillActionType = "explain" | "images" | "ai-mode" | "flowchart" | "custom_prompt";
 
@@ -339,6 +337,7 @@ export interface PlatoReaderSettings {
   migratedFlowchartPill?: boolean;
   migratedMindmapPromptDefault?: boolean;
   migratedRadialMindmapPrompt?: boolean;
+  migratedAdaptiveMindmapPrompt?: boolean;
   visualEnableWikipedia: boolean;
   visualEnableWikimedia: boolean;
   visualEnableDuckDuckGo: boolean;

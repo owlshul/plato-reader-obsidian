@@ -1002,9 +1002,10 @@ export default class PlatoReaderPlugin extends Plugin {
       changed = true;
     }
 
-    if (!this.settings.migratedRadialMindmapPrompt) {
+    if (!this.settings.migratedAdaptiveMindmapPrompt) {
       if (
         !this.settings.noteMermaidPrompt?.trim() ||
+        this.settings.noteMermaidPrompt.includes("strictly **2 levels below root**") ||
         this.settings.noteMermaidPrompt.includes("flowchart TD") ||
         this.settings.noteMermaidPrompt.startsWith("Create ONE simple, vivid, exam-replicable") ||
         this.settings.noteMermaidPrompt.startsWith("Create ONE clean, centered, detailed yet compact Mermaid")
@@ -1013,6 +1014,7 @@ export default class PlatoReaderPlugin extends Plugin {
       }
       this.settings.migratedMindmapPromptDefault = true;
       this.settings.migratedRadialMindmapPrompt = true;
+      this.settings.migratedAdaptiveMindmapPrompt = true;
       changed = true;
     }
 
@@ -2024,7 +2026,7 @@ export default class PlatoReaderPlugin extends Plugin {
     const systemPrompt = (this.settings.noteMermaidPrompt ?? "").trim() || DEFAULT_MERMAID_MINDMAP_PROMPT;
     const res = await this.aiService.runDirectPrompt({
       systemPrompt,
-      userPrompt: `Note Title: ${file.basename}\n\nBuild one centered, radial Mermaid \`mindmap\` (4–5 branches around a short 2–5 word \`root(("..."))\`, strictly 2 levels deep with 3–5 crisp 2–6 word leaves per branch) capturing concepts, arguments, thinkers/articles, and contrasts—NOT a deep narrow tree or wide flowchart:\n\n"""\n${contentForPrompt}\n"""`,
+      userPrompt: `Note Title: ${file.basename}\n\nBuild one centered, radial Mermaid \`mindmap\` around a concise \`root(("..."))\` capturing the core concepts, arguments, thinkers/articles, and contrasts—adapting branch count and depth naturally to what the notes need:\n\n"""\n${contentForPrompt}\n"""`,
       settings: this.settings,
       temperatureOverride: 0.25,
     });
@@ -2092,7 +2094,7 @@ export default class PlatoReaderPlugin extends Plugin {
         `Note: ${file.basename}`,
         `Topic: ${extracted.title}`,
         `Selected line/heading: ${captured.text.trim()}`,
-        `Create a centered, radial Mermaid mindmap (\`mindmap\` with \`root(("${extracted.title}"))\`) specifically for this topic (4–5 balanced branches radiating left & right around center, strictly 2 levels below root, 2–3 crisp leaves per branch showing mechanism, thinkers/cases & takeaway):`,
+        `Create a centered, radial Mermaid mindmap (\`mindmap\` with \`root(("${extracted.title}"))\`) specifically for this topic, choosing whatever branches and depth fit the topic best (go deeper on rich sub-points, thinkers, or mechanisms; stay compact on simpler parts):`,
         `"""\n${sourceBody}\n"""`,
       ].join("\n\n");
 
