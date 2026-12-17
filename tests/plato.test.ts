@@ -752,11 +752,14 @@ test("note studio helpers preserve blocks/frontmatter, enforce retention, and in
   assert.ok(diagram.code.includes("%%{init:"));
 
   const centeredMindmap = sanitizeMermaidDiagram(
-    "```mermaid\nmindmap\n  root((Politics and Theory))\n    n1[What is Politics (Power)]\n      n2[Lasswell: Who gets what]\n```",
+    "```mermaid\nmindmap\n  root((Book 6 (Epistemology)))\n    style[Core Themes [UPSC]]\n        - n2[Lasswell: \"Who gets what\"; test]\n      graph[Mixed Indent OK]\n    classDef x fill:#fff\n```",
   );
   assert.equal(centeredMindmap.valid, true);
-  assert.ok(centeredMindmap.code.includes('root(("Politics and Theory"))'));
-  assert.ok(centeredMindmap.code.includes('n1["What is Politics (Power)"]'));
+  assert.ok(centeredMindmap.code.includes('  root(("Book 6 - Epistemology"))'));
+  assert.ok(centeredMindmap.code.includes('    n1["Core Themes (UPSC)"]'));
+  assert.ok(centeredMindmap.code.includes(`      n2["Lasswell: 'Who gets what', test"]`));
+  assert.ok(centeredMindmap.code.includes('      n3["Mixed Indent OK"]'));
+  assert.equal(centeredMindmap.code.includes("classDef"), false);
   assert.equal(centeredMindmap.code.includes("%%{init:"), false);
 
   const atTop = insertMermaidAtTopOfNote(raw, diagram.fencedMarkdown);

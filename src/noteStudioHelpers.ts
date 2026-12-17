@@ -332,8 +332,91 @@ export function extractSectionForSelection(params: {
   };
 }
 
+function sanitizeMindmapLabel(raw: string, stripParens = false): string {
+  let text = raw
+    .trim()
+    .replace(/^"+|"+$/g, "")
+    .replace(/[*_`]/g, "")
+    .replace(/"/g, "'")
+    .replace(/\[/g, "(")
+    .replace(/\]/g, ")")
+    .replace(/[{}]/g, "")
+    .replace(/[<>]/g, " ")
+    .replace(/;/g, ",");
+  if (stripParens) {
+    text = text.replace(/\(/g, " - ").replace(/\)/g, " ");
+  }
+  return text.replace(/\s+/g, " ").replace(/^[-:\s]+|[-:\s]+$/g, "").trim() || "Topic";
+}
+
+function extractMindmapRawLabel(trimmedLine: string): string {
+  const withoutBullet = trimmedLine.replace(/^[-*+]\s+/, "").trim();
+  const idShapes = [
+    /^[A-Za-z_][A-Za-z0-9_-]*\s*\(\((.+)\)\)\s*$/,
+    /^[A-Za-z_][A-Za-z0-9_-]*\s*\["(.+)"\]\s*$/,
+    /^[A-Za-z_][A-Za-z0-9_-]*\s*\[(.+)\]\s*$/,
+    /^[A-Za-z_][A-Za-z0-9_-]*\s*\("(.+)"\)\s*$/,
+    /^[A-Za-z_][A-Za-z0-9_-]*\s*\((.+)\)\s*$/,
+    /^[A-Za-z_][A-Za-z0-9_-]*\s*\{\{?(.+?)\}?\}\s*$/,
+  ];
+  for (const re of idShapes) {
+    const m = withoutBullet.match(re);
+    if (m) return m[1];
+  }
+  return withoutBullet;
+}
+
+function normalizeMindmapLines(rawLines: string[]): string[] {
+  const nodeEntries: Array<{ indent: number; label: string }> = [];
+
+  for (const rawLine of rawLines) {
+    const expanded = rawLine.replace(/\t/g, "  ");
+    const indent = expanded.match(/^ */)?.[0].length ?? 0;
+    const trim = expanded.trim();
+    if (!trim || trim.startsWith("%%") || /^mindmap\b/i.test(trim)) continue;
+    // Skip accidentally mixed flowchart syntax or icon directives that break mindmap parser
+    if (
+      /^(?:classDef\s|class\s|style\s|subgraph\s|linkStyle\s|direction\s|::icon\(|end\s*$)/i.test(trim) ||
+      /(?:-->|-.->|==>|---)/.test(trim)
+    ) {
+      continue;
+    }
+    const cleanBody = trim.replace(/::icon\([^)]*\)/gi, "").replace(/:::[A-Za-z0-9_-]+/g, "").trim();
+    if (!cleanBody) continue;
+    const rawLabel = extractMindmapRawLabel(cleanBody);
+    const label = sanitizeMindmapLabel(rawLabel, nodeEntries.length === 0);
+    if (label) {
+      nodeEntries.push({ indent, label });
+    }
+  }
+
+  if (nodeEntries.length === 0) return [];
+
+  const out: string[] = ["mindmap"];
+  const root = nodeEntries[0];
+  out.push(`  root(("${root.label}"))`);
+
+  const indentStack: number[] = [root.indent];
+  for (let i = 1; i < nodeEntries.length; i++) {
+    const entry = nodeEntries[i];
+    const col = entry.indent;
+
+    while (indentStack.length > 1 && col < indentStack[indentStack.length - 1]) {
+      indentStack.pop();
+    }
+    if (col > indentStack[indentStack.length - 1]) {
+      indentStack.push(col);
+    }
+
+    const depth = Math.max(1, indentStack.length - 1);
+    out.push(`${"  ".repeat(depth + 1)}n${i}["${entry.label}"]`);
+  }
+
+  return out;
+}
+
 /**
- * Extracts, light-theme initializes, quotes risky labels, and validates a Mermaid block.
+ * Extracts, normalizes, quotes risky labels, and validates a Mermaid diagram block.
  */
 export function sanitizeMermaidDiagram(rawOutput: string): SanitizedMermaidResult {
   const trimmed = rawOutput.trim();
@@ -351,14 +434,15 @@ export function sanitizeMermaidDiagram(rawOutput: string): SanitizedMermaidResul
       break;
     }
   }
-  body = rawLines.slice(startIdx).join("\n").trim();
+  const slicedLines = rawLines.slice(startIdx);
+  body = slicedLines.join("\n").trim();
 
   if (!body) {
     return { valid: false, code: "", fencedMarkdown: "", error: "AI returned an empty diagram." };
   }
 
   // Verify a diagram header exists (ignoring leading %%{init...}%% lines)
-  const checkLines = body.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const checkLines = slicedLines.map((l) => l.trim()).filter(Boolean);
   const headerLine = checkLines.find((l) => !l.startsWith("%%"));
   if (!headerLine || !MERMAID_HEADER_RE.test(headerLine)) {
     return {
@@ -370,33 +454,38 @@ export function sanitizeMermaidDiagram(rawOutput: string): SanitizedMermaidResul
   }
 
   const isMindmap = /^mindmap\b/i.test(headerLine);
+  if (isMindmap) {
+    const normalized = normalizeMindmapLines(slicedLines);
+    if (normalized.length < 2) {
+      return { valid: false, code: body, fencedMarkdown: "", error: "Mindmap had no valid nodes." };
+    }
+    const cleanMindmap = normalized.join("\n");
+    return {
+      valid: true,
+      code: cleanMindmap,
+      fencedMarkdown: ["```mermaid", cleanMindmap, "```"].join("\n"),
+    };
+  }
 
-  // Normalize indentation, quote labels containing risky punctuation (parens, colons), and keep clean formatting
-  const fixedLines = body.split(/\r?\n/).map((rawLine) => {
-    const line = isMindmap ? rawLine.replace(/\t/g, "  ") : rawLine;
-    const trim = line.trim();
-    if (!trim || trim.startsWith("%%") || /^(?:classDef|class|style|subgraph|end|linkStyle|mindmap)\b/i.test(trim)) {
-      return line;
+  // Normalize flowchart double-double quotes & unquoted labels with risky punctuation
+  const fixedLines = slicedLines.map((rawLine) => {
+    const trim = rawLine.trim();
+    if (!trim || trim.startsWith("%%") || /^(?:classDef|class|style|subgraph|end|linkStyle)\b/i.test(trim)) {
+      return rawLine;
     }
-    if (isMindmap && /^\s*root\s*\(\(/.test(line)) {
-      return line.replace(/^(\s*root)\(\((.+)\)\)\s*$/, (_m, pfx: string, inner: string) => {
-        const stripped = inner.trim().replace(/^"(.*)"$/, "$1").replace(/"/g, "'");
-        return `${pfx}(("${stripped}"))`;
-      });
-    }
-    // Quote id[Label (info)] or id[A: B] if unquoted inside []
-    const quotedSquares = line.replace(/(\b[A-Za-z0-9_]+)\[([^\]"\n]+)\]/g, (_m, id: string, inner: string) => {
-      if (isMindmap || /[():;<>]/.test(inner)) {
+    let line = rawLine.replace(/\[""+([^\]"\n]*)""+\]/g, '["$1"]');
+    line = line.replace(/(\b[A-Za-z0-9_]+)\[([^\]"\n]+)\]/g, (_m, id: string, inner: string) => {
+      if (/[():;<>]/.test(inner)) {
         const cleanInner = inner.replace(/"/g, "'").trim();
         return `${id}["${cleanInner}"]`;
       }
       return `${id}[${inner}]`;
     });
-    return quotedSquares;
+    return line;
   });
 
   body = fixedLines.join("\n").trim();
-  if (!isMindmap && !checkLines[0]?.startsWith("%%{init")) {
+  if (!checkLines[0]?.startsWith("%%{init")) {
     body = `${MERMAID_LIGHT_INIT}\n${body}`;
   }
 
