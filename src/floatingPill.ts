@@ -78,6 +78,7 @@ export function computePillPosition(params: {
 
 function defaultTitleForItem(item: SelectionPillItem): string {
   if (item.type === "explain") return "Explain selected text with PlatoReader AI";
+  if (item.type === "flowchart") return "Create colorful Mermaid flowchart for selected topic";
   if (item.type === "images") return "Find visuals and Google Images for selection";
   if (item.type === "ai-mode") return "Search selection directly on Google AI Mode";
   return item.prompt?.trim() || "Run custom AI prompt on selection";

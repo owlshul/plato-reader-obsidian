@@ -358,6 +358,25 @@ export class PlatoAIService {
     });
   }
 
+  /**
+   * Executes an arbitrary single-turn formatting or diagram prompt across the configured fallback chain.
+   */
+  async runDirectPrompt(params: {
+    systemPrompt: string;
+    userPrompt: string;
+    settings: PlatoReaderSettings;
+    temperatureOverride?: number;
+    signal?: AbortSignal;
+  }): Promise<ExplainResult> {
+    return this.executeWithFallback({
+      settings: params.settings,
+      systemPrompt: params.systemPrompt,
+      userPrompt: params.userPrompt,
+      temperatureOverride: params.temperatureOverride,
+      signal: params.signal,
+    });
+  }
+
   async fetchModels(provider: AIProvider, apiKey: string): Promise<ModelInfo[]> {
     const cleanKey = apiKey.trim();
     if (!cleanKey) {
@@ -410,9 +429,10 @@ export class PlatoAIService {
     settings: PlatoReaderSettings;
     systemPrompt: string;
     userPrompt: string;
+    temperatureOverride?: number;
     signal?: AbortSignal;
   }): Promise<ExplainResult> {
-    const { settings, systemPrompt, userPrompt, signal } = params;
+    const { settings, systemPrompt, userPrompt, temperatureOverride, signal } = params;
     const candidates = getOrderedModelCandidates(settings);
 
     if (candidates.length === 0) {
@@ -433,7 +453,7 @@ export class PlatoAIService {
           apiKey: candidate.key,
           systemPrompt,
           userPrompt,
-          temperature: settings.temperature,
+          temperature: temperatureOverride ?? settings.temperature,
           signal,
         });
         return {

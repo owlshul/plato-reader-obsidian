@@ -10,7 +10,7 @@ import { ExplanationPopover } from "./explanationPopover";
 import { FloatingExplainPill, SelectionAnchorRect } from "./floatingPill";
 import { decorateMermaidDiagrams } from "./mermaidFullscreen";
 import { importFromPlatoReaderDesktop } from "./platoConfigImporter";
-import { PlatoReaderSettingTab } from "./settingsTab";
+import { PlatoReaderSettingTab, type SettingsStepTab } from "./settingsTab";
 import {
   PLATO_SIDEBAR_VIEW_TYPE,
   PlatoSidebarMode,
@@ -21,6 +21,8 @@ import {
 import { findCandidatesForSuggestion, rankCandidatesLocally } from "./visualImageSearch";
 import {
   AIProvider,
+  DEFAULT_AUTOFORMAT_PROMPT,
+  DEFAULT_MERMAID_MINDMAP_PROMPT,
   DEFAULT_SELECTION_PILL_ITEMS,
   DoubtTurn,
   PROVIDERS,
@@ -32,6 +34,17 @@ import {
   createDefaultSettings,
   syncLegacyFieldsFromChain,
 } from "./types";
+import {
+  checkContentIntegrity,
+  extractSectionForSelection,
+  insertMermaidAfterSelection,
+  insertMermaidAtTopOfNote,
+  maskPreservedBlocks,
+  restorePreservedBlocks,
+  sanitizeMermaidDiagram,
+  splitNoteIntoFormatChunks,
+  unwrapFormattedMarkdown,
+} from "./noteStudioHelpers";
 import { analyzeNoteForVisuals } from "./visualConceptExtractor";
 import { buildGoogleAiModeUrl } from "./visualQueryHelpers";
 import {
@@ -101,6 +114,8 @@ export default class PlatoReaderPlugin extends Plugin {
   private sidebarFocusedSelection: CapturedSelection | null = null;
   private activePopover: ActivePopoverState | null = null;
   private lastMarkdownFile: TFile | null = null;
+  private settingTab: PlatoReaderSettingTab | null = null;
+  private lastAutoformatBackup: { filePath: string; previousText: string } | null = null;
   private requestCounter = 0;
   private currentSession: SidebarSession = this.createEmptySession();
   private activePopoverController: AbortController | null = null;
@@ -260,9 +275,14 @@ export default class PlatoReaderPlugin extends Plugin {
             }
           });
         },
-        onOpenSettings: () => {
-          this.openPluginSettings();
+        onOpenSettings: (step?: SettingsStepTab) => {
+          this.openPluginSettings(step);
         },
+        onAutoformatActiveNote: (onProgress) => this.autoformatActiveNote(onProgress),
+        onUndoLastAutoformat: () => this.undoLastAutoformat(),
+        canUndoAutoformat: () => this.lastAutoformatBackup !== null,
+        onGenerateWholeNoteFlowchart: () => this.generateWholeNoteFlowchart(),
+        onGenerateSelectionFlowchart: () => this.generateFlowchartFromSidebarSelection(),
         getSettings: () => this.settings,
         getSearchConfig: () => this.buildVisualSearchConfig(),
         http: this.visualHttp,
@@ -477,6 +497,8 @@ export default class PlatoReaderPlugin extends Plugin {
       this.sidebarFocusedSelection = captured;
       if (item.type === "explain") {
         void this.handleExplainTrigger(captured);
+      } else if (item.type === "flowchart") {
+        void this.generateFlowchartForSelection(captured);
       } else if (item.type === "custom_prompt") {
         void this.handleExplainTrigger(captured, item);
       } else if (item.type === "images") {
@@ -564,7 +586,8 @@ export default class PlatoReaderPlugin extends Plugin {
       },
     });
 
-    this.addSettingTab(new PlatoReaderSettingTab(this.app, this));
+    this.settingTab = new PlatoReaderSettingTab(this.app, this);
+    this.addSettingTab(this.settingTab);
 
     this.addRibbonIcon("book-open", "PlatoReader: Explain / Open Sidebar", () => {
       const captured = this.captureActiveSelection();
@@ -640,6 +663,39 @@ export default class PlatoReaderPlugin extends Plugin {
       },
     });
 
+    this.addCommand({
+      id: "autoformat-note",
+      name: "Autoformat active note (preserve all content)",
+      callback: () => {
+        void this.autoformatActiveNote().catch((err) => {
+          new Notice(`Autoformat failed: ${err instanceof Error ? err.message : String(err)}`, 7000);
+        });
+      },
+    });
+
+    this.addCommand({
+      id: "insert-note-mindmap",
+      name: "Insert colorful Mermaid Mind Map at top of note",
+      callback: () => {
+        void this.generateWholeNoteFlowchart().catch((err) => {
+          new Notice(`Mind Map failed: ${err instanceof Error ? err.message : String(err)}`, 7000);
+        });
+      },
+    });
+
+    this.addCommand({
+      id: "flowchart-selected-topic",
+      name: "Create Mermaid flowchart for selected heading or passage",
+      callback: () => {
+        const captured = this.captureActiveSelection();
+        if (captured) {
+          void this.generateFlowchartForSelection(captured);
+        } else {
+          new Notice("Select a heading or passage in your note first.");
+        }
+      },
+    });
+
     this.registerEvent(
       this.app.workspace.on("editor-menu", (menu: Menu, editor: Editor) => {
         const sel = editor.getSelection().trim();
@@ -652,6 +708,17 @@ export default class PlatoReaderPlugin extends Plugin {
               const captured = this.captureActiveSelection();
               if (captured) {
                 void this.handleExplainTrigger(captured);
+              }
+            });
+        });
+        menu.addItem((item) => {
+          item
+            .setTitle("Flowchart Topic (Mermaid)")
+            .setIcon("git-fork")
+            .onClick(() => {
+              const captured = this.captureActiveSelection();
+              if (captured) {
+                void this.generateFlowchartForSelection(captured);
               }
             });
         });
@@ -918,6 +985,21 @@ export default class PlatoReaderPlugin extends Plugin {
       if (migrated || !loaded?.migratedVisualIllustrator) {
         changed = true;
       }
+    }
+
+    if (!this.settings.migratedFlowchartPill) {
+      if (!this.settings.selectionPillItems.some((item) => item.type === "flowchart")) {
+        const aiIdx = this.settings.selectionPillItems.findIndex((item) => item.type === "ai-mode");
+        const insertIdx = aiIdx >= 0 ? aiIdx : this.settings.selectionPillItems.length;
+        this.settings.selectionPillItems.splice(insertIdx, 0, {
+          id: "builtin-flowchart",
+          label: "Flowchart",
+          type: "flowchart",
+          enabled: true,
+        });
+      }
+      this.settings.migratedFlowchartPill = true;
+      changed = true;
     }
 
     if (changed) {
@@ -1767,13 +1849,273 @@ export default class PlatoReaderPlugin extends Plugin {
     new Notice(`Added collapsed explanation to "${file.basename}".`);
   }
 
-  private openPluginSettings(): void {
+  private openPluginSettings(step?: SettingsStepTab): void {
+    if (step && this.settingTab) {
+      this.settingTab.setStep(step);
+    }
     const settingApi = (this.app as unknown as {
       setting?: { open: () => void; openTabById: (id: string) => void };
     }).setting;
     if (settingApi) {
       settingApi.open();
       settingApi.openTabById(this.manifest.id);
+    }
+  }
+
+  private async replaceFileContentWithUndoSupport(file: TFile, nextContent: string): Promise<void> {
+    const mdLeaves = this.app.workspace.getLeavesOfType("markdown");
+    const matchingLeaf = mdLeaves.find((l) => (l.view as MarkdownView).file?.path === file.path);
+    const editor = (matchingLeaf?.view as MarkdownView | undefined)?.editor;
+    if (editor) {
+      const lastLine = Math.max(0, editor.lineCount() - 1);
+      const lastLineLen = editor.getLine(lastLine).length;
+      editor.replaceRange(nextContent, { line: 0, ch: 0 }, { line: lastLine, ch: lastLineLen });
+      return;
+    }
+    await this.app.vault.modify(file, nextContent);
+  }
+
+  private async autoformatActiveNote(
+    onProgress?: (statusText: string) => void,
+  ): Promise<{ formattedChunks: number; wordRatio: number; noteTitle: string }> {
+    const file = this.getTargetMarkdownFile();
+    if (!file) {
+      throw new Error("Open a Markdown note first to autoformat.");
+    }
+    if (!hasAnyConfiguredKey(this.settings)) {
+      this.openPluginSettings("connect");
+      throw new Error("Add an AI API key in Step 1 first.");
+    }
+
+    const rawText = await this.readCurrentFileText(file);
+    if (!rawText.trim()) {
+      throw new Error("This note is empty.");
+    }
+
+    const masked = maskPreservedBlocks(rawText);
+    const chunks = splitNoteIntoFormatChunks(masked.body, 6000);
+    if (chunks.length === 0) {
+      throw new Error("No text content found to format.");
+    }
+
+    const systemPrompt = (this.settings.noteAutoformatPrompt ?? "").trim() || DEFAULT_AUTOFORMAT_PROMPT;
+    const formattedParts: string[] = [];
+
+    for (let i = 0; i < chunks.length; i++) {
+      onProgress?.(
+        chunks.length > 1
+          ? `Formatting section ${i + 1} of ${chunks.length}...`
+          : `Formatting "${file.basename}"...`,
+      );
+      const chunk = chunks[i];
+      const userPrompt = [
+        `Note Title: ${file.basename}`,
+        chunks.length > 1 ? `Chunk ${i + 1} of ${chunks.length} (keep Markdown hierarchy consistent):` : "",
+        `Text to format (keep ALL wording, facts & [[PLATO_BLOCK_...]] tokens intact):`,
+        `"""\n${chunk}\n"""`,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const res = await this.aiService.runDirectPrompt({
+        systemPrompt,
+        userPrompt,
+        settings: this.settings,
+        temperatureOverride: 0.15,
+      });
+
+      const cleanedChunk = unwrapFormattedMarkdown(res.text);
+      const expectedTokensInChunk = (chunk.match(/\[\[PLATO_BLOCK_\d+\]\]/g) ?? []);
+      const missingInChunk = expectedTokensInChunk.filter((t) => !cleanedChunk.includes(t));
+      const chunkCheck = checkContentIntegrity(chunk, cleanedChunk, 0);
+
+      if (missingInChunk.length > 0 || !chunkCheck.ok) {
+        const pct = Math.round(chunkCheck.ratio * 100);
+        throw new Error(
+          `Safety check stopped autoformat because the AI dropped part of the text (${pct}% words kept, ${missingInChunk.length} preserved block(s) missing). Your note was NOT changed.`,
+        );
+      }
+
+      formattedParts.push(cleanedChunk);
+    }
+
+    const combinedBody = formattedParts.join("\n\n");
+    const overallIntegrity = checkContentIntegrity(masked.body, combinedBody, masked.blocks.length);
+    if (!overallIntegrity.ok) {
+      const pct = Math.round(overallIntegrity.ratio * 100);
+      throw new Error(
+        `Safety check stopped autoformat (${pct}% words retained). Your note was NOT modified.`,
+      );
+    }
+
+    const { markdown: finalMarkdown, missingBlockTokens } = restorePreservedBlocks(
+      combinedBody,
+      masked,
+    );
+    if (missingBlockTokens.length > 0) {
+      throw new Error("Safety check caught a missing image/diagram block. Your note was NOT modified.");
+    }
+
+    this.lastAutoformatBackup = {
+      filePath: file.path,
+      previousText: rawText,
+    };
+    await this.replaceFileContentWithUndoSupport(file, finalMarkdown);
+    new Notice(`Autoformatted "${file.basename}" (${Math.round(overallIntegrity.ratio * 100)}% content preserved).`);
+    return {
+      formattedChunks: chunks.length,
+      wordRatio: overallIntegrity.ratio,
+      noteTitle: file.basename,
+    };
+  }
+
+  private async undoLastAutoformat(): Promise<boolean> {
+    if (!this.lastAutoformatBackup) return false;
+    const { filePath, previousText } = this.lastAutoformatBackup;
+    const abstract = this.app.vault.getAbstractFileByPath(filePath);
+    if (!(abstract instanceof TFile)) {
+      new Notice("Original formatted file could not be found.");
+      this.lastAutoformatBackup = null;
+      return false;
+    }
+    await this.replaceFileContentWithUndoSupport(abstract, previousText);
+    this.lastAutoformatBackup = null;
+    new Notice(`Restored "${abstract.basename}" to pre-format text.`);
+    return true;
+  }
+
+  private async generateWholeNoteFlowchart(): Promise<{ mermaidMarkdown: string; noteTitle: string }> {
+    const file = this.getTargetMarkdownFile();
+    if (!file) {
+      throw new Error("Open a Markdown note first.");
+    }
+    if (!hasAnyConfiguredKey(this.settings)) {
+      this.openPluginSettings("connect");
+      throw new Error("Add an AI API key in Step 1 first.");
+    }
+
+    const rawText = await this.readCurrentFileText(file);
+    const masked = maskPreservedBlocks(rawText);
+    const cleanSource = masked.body.replace(/\[\[PLATO_BLOCK_\d+\]\]/g, "").replace(/\n{3,}/g, "\n\n").trim();
+    if (!cleanSource) {
+      throw new Error("This note has no text content yet to map.");
+    }
+
+    const maxChars = 13500;
+    const contentForPrompt =
+      cleanSource.length > maxChars
+        ? `${cleanSource.slice(0, maxChars)}\n\n[Note continues cleanly beyond preview]`
+        : cleanSource;
+
+    const systemPrompt = (this.settings.noteMermaidPrompt ?? "").trim() || DEFAULT_MERMAID_MINDMAP_PROMPT;
+    const res = await this.aiService.runDirectPrompt({
+      systemPrompt,
+      userPrompt: `Note Title: ${file.basename}\n\nBuild one colorful, exam-replicable whole-note Mermaid Mind Map flowchart (not just headings, show key concepts, arguments, thinkers/cases & links) for these notes:\n\n"""\n${contentForPrompt}\n"""`,
+      settings: this.settings,
+      temperatureOverride: 0.25,
+    });
+
+    const sanitized = sanitizeMermaidDiagram(res.text);
+    if (!sanitized.valid) {
+      throw new Error(sanitized.error || "Could not generate valid Mermaid syntax.");
+    }
+
+    const updated = insertMermaidAtTopOfNote(rawText, sanitized.fencedMarkdown);
+    await this.replaceFileContentWithUndoSupport(file, updated);
+    this.scheduleMermaidScan();
+    new Notice(`Inserted Mind Map at the top of "${file.basename}".`);
+    return { mermaidMarkdown: sanitized.fencedMarkdown, noteTitle: file.basename };
+  }
+
+  private async generateFlowchartFromSidebarSelection(): Promise<{
+    mermaidMarkdown: string;
+    topicTitle: string;
+    noteTitle: string;
+  }> {
+    const captured = this.captureActiveSelection() ?? this.sidebarFocusedSelection;
+    if (!captured || !captured.text.trim()) {
+      throw new Error("Highlight a heading or passage in your note first.");
+    }
+    return this.generateFlowchartForSelection(captured);
+  }
+
+  private async generateFlowchartForSelection(
+    captured: CapturedSelection,
+  ): Promise<{ mermaidMarkdown: string; topicTitle: string; noteTitle: string }> {
+    this.hidePill();
+    if (!hasAnyConfiguredKey(this.settings)) {
+      new Notice("PlatoReader: No API key configured. Opening settings...");
+      this.openPluginSettings("connect");
+      throw new Error("No API key configured.");
+    }
+
+    const abstract = captured.sourcePath
+      ? this.app.vault.getAbstractFileByPath(captured.sourcePath)
+      : null;
+    const file = abstract instanceof TFile ? abstract : this.getTargetMarkdownFile();
+    if (!file) {
+      throw new Error("Open a Markdown note first.");
+    }
+
+    const liveNoteText = await this.readCurrentFileText(file);
+    const extracted = extractSectionForSelection({
+      noteTitle: file.basename,
+      noteText: liveNoteText,
+      selection: captured.text,
+      startLine: captured.startLine,
+    });
+
+    const statusNotice = new Notice(`Building Mermaid flowchart for "${extracted.title}"...`, 0);
+    try {
+      const systemPrompt = (this.settings.noteMermaidPrompt ?? "").trim() || DEFAULT_MERMAID_MINDMAP_PROMPT;
+      const sourceBody = extracted.sectionText
+        .replace(/```[\s\S]*?```/g, "")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim()
+        .slice(0, 7500);
+
+      const userPrompt = [
+        `Note: ${file.basename}`,
+        `Topic: ${extracted.title}`,
+        `Selected line/heading: ${captured.text.trim()}`,
+        `Create a focused, colorful, exam-replicable conceptual Mermaid flowchart specifically for this topic (show core mechanism, key thinkers/cases/articles, contrasts & takeaway):`,
+        `"""\n${sourceBody}\n"""`,
+      ].join("\n\n");
+
+      const res = await this.aiService.runDirectPrompt({
+        systemPrompt,
+        userPrompt,
+        settings: this.settings,
+        temperatureOverride: 0.25,
+      });
+
+      const sanitized = sanitizeMermaidDiagram(res.text);
+      if (!sanitized.valid) {
+        throw new Error(sanitized.error || "Generated Mermaid syntax was invalid.");
+      }
+
+      const freshNoteText = await this.readCurrentFileText(file);
+      const updated = insertMermaidAfterSelection({
+        noteText: freshNoteText,
+        selection: captured.text,
+        fencedMermaid: sanitized.fencedMarkdown,
+        headingLineIndex: extracted.isHeadingSelection ? extracted.headingLineIndex : null,
+      });
+
+      await this.replaceFileContentWithUndoSupport(file, updated);
+      this.scheduleMermaidScan();
+      new Notice(`Added "${extracted.title}" flowchart to "${file.basename}".`);
+      return {
+        mermaidMarkdown: sanitized.fencedMarkdown,
+        topicTitle: extracted.title,
+        noteTitle: file.basename,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      new Notice(`Flowchart failed: ${msg}`, 7000);
+      throw err;
+    } finally {
+      statusNotice.hide();
     }
   }
 

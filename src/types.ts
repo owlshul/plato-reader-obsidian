@@ -217,7 +217,27 @@ The user is reading a Markdown note and asking questions or discussing passages 
 - Keep answers crisp, structured, and direct (avoid filler like "Sure!" or "Great question!").
 - Use clean Markdown formatting when helpful.`;
 
-export type SelectionPillActionType = "explain" | "images" | "ai-mode" | "custom_prompt";
+export const DEFAULT_AUTOFORMAT_PROMPT = `Reformat the user's pasted raw or unformatted notes into clean, crisp Obsidian Markdown WITHOUT deleting, omitting, summarizing, paraphrasing, or altering any facts, quotes, names, dates, articles, or details.
+Rules:
+1. Keep EVERY single point, sentence, argument, example, and preserved [[PLATO_BLOCK_...]] token intact.
+2. Add clear Markdown hierarchy (#, ##, ###), bullet/numbered lists, paragraph spacing, **bold** key terms/thinkers/articles/years, and Markdown tables or blockquotes ONLY where the existing text naturally forms one.
+3. Preserve exact URLs, wikilinks, tags, and code blocks verbatim.
+4. Return ONLY the formatted Markdown body with no intro commentary or closing notes.`;
+
+export const DEFAULT_MERMAID_MINDMAP_PROMPT = `Create ONE simple, vivid, exam-replicable, colorful Mermaid visual mind-map flowchart (\`flowchart TD\`) that helps a student immediately understand how the concepts, arguments, thinkers, articles/cases, causes, and contrasts connect — NOT a bland flat list of headings.
+Rules:
+1. Output ONLY a single \`\`\`mermaid code block starting with \`flowchart TD\`.
+2. Keep each node label concise (3–7 words) and ALWAYS wrap node text in double quotes like A["Core Idea (Thinker)"] so punctuation never breaks syntax.
+3. Use 12–22 well-structured nodes showing real logical links and short labeled arrows (e.g. -->|"leads to"|, -.->|"critique"|, -->|"vs"|) so a student can memorize and redraw it in an exam answer.
+4. Color different conceptual pillars softly with dark ink using these \`classDef\` styles at the bottom:
+   classDef core fill:#f6e2de,stroke:#ad5d54,color:#3d3544,stroke-width:1.6px;
+   classDef pillar fill:#e2ecf7,stroke:#5d7fa3,color:#3d3544,stroke-width:1.3px;
+   classDef thinker fill:#e4f0e4,stroke:#5c8a68,color:#3d3544,stroke-width:1.3px;
+   classDef critique fill:#f5ebd4,stroke:#a68246,color:#3d3544,stroke-width:1.3px;
+   classDef synth fill:#ece4f4,stroke:#7c6396,color:#3d3544,stroke-width:1.3px;
+   Apply classes cleanly via \`class nodeA,nodeB pillar\`.`;
+
+export type SelectionPillActionType = "explain" | "images" | "ai-mode" | "flowchart" | "custom_prompt";
 
 export interface SelectionPillItem {
   id: string;
@@ -239,6 +259,7 @@ export const DEFAULT_SELECTION_PILL_ITEMS: SelectionPillItem[] = [
     enabled: true,
     prompt: EXAMPLE_PILL_DEFAULT_PROMPT,
   },
+  { id: "builtin-flowchart", label: "Flowchart", type: "flowchart", enabled: true },
   { id: "builtin-images", label: "Images", type: "images", enabled: true },
   { id: "builtin-ai-mode", label: "AI Mode", type: "ai-mode", enabled: true },
 ];
@@ -309,6 +330,9 @@ export interface PlatoReaderSettings {
   visualQuickSearchTags: string[];
   visualAiModePromptTags: AiModePromptTag[];
   visualNoteAiPrompt: string;
+  noteAutoformatPrompt: string;
+  noteMermaidPrompt: string;
+  migratedFlowchartPill?: boolean;
   visualEnableWikipedia: boolean;
   visualEnableWikimedia: boolean;
   visualEnableDuckDuckGo: boolean;
@@ -372,6 +396,8 @@ export function createDefaultSettings(): PlatoReaderSettings {
     visualQuickSearchTags: [...DEFAULT_QUICK_IMAGE_TAGS],
     visualAiModePromptTags: DEFAULT_AI_MODE_PROMPT_TAGS.map((t) => ({ ...t })),
     visualNoteAiPrompt: DEFAULT_NOTE_VISUALS_AI_PROMPT,
+    noteAutoformatPrompt: DEFAULT_AUTOFORMAT_PROMPT,
+    noteMermaidPrompt: DEFAULT_MERMAID_MINDMAP_PROMPT,
     visualEnableWikipedia: true,
     visualEnableWikimedia: true,
     visualEnableDuckDuckGo: true,
@@ -429,6 +455,8 @@ export function applyAnshulConfig(settings: PlatoReaderSettings): void {
   settings.visualQuickSearchTags = [...fresh.visualQuickSearchTags];
   settings.visualAiModePromptTags = fresh.visualAiModePromptTags.map((t) => ({ ...t }));
   settings.visualNoteAiPrompt = fresh.visualNoteAiPrompt;
+  settings.noteAutoformatPrompt = fresh.noteAutoformatPrompt;
+  settings.noteMermaidPrompt = fresh.noteMermaidPrompt;
   syncLegacyFieldsFromChain(settings);
 }
 

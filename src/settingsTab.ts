@@ -4,7 +4,9 @@ import type PlatoReaderPlugin from "./main";
 import { importFromPlatoReaderDesktop } from "./platoConfigImporter";
 import {
   AIProvider,
+  DEFAULT_AUTOFORMAT_PROMPT,
   DEFAULT_DOUBT_SYSTEM_PROMPT,
+  DEFAULT_MERMAID_MINDMAP_PROMPT,
   DEFAULT_MODELS,
   DEFAULT_QUICK_ASK_SYSTEM_PROMPT,
   DEFAULT_SELECTION_PILL_ITEMS,
@@ -25,7 +27,7 @@ import {
   ImageEmbedMode,
 } from "./visualTypes";
 
-type SettingsStepTab = "connect" | "explain" | "visuals";
+export type SettingsStepTab = "connect" | "explain" | "visuals";
 
 interface ProviderGuideSpec {
   badge: string;
@@ -92,6 +94,10 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
     this.plugin = plugin;
   }
 
+  setStep(step: SettingsStepTab): void {
+    this.activeStep = step;
+  }
+
   display(): void {
     const { containerEl } = this;
     containerEl.empty();
@@ -145,7 +151,7 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
       {
         id: "visuals",
         num: "3",
-        title: "Visuals & Google AI",
+        title: "Visuals, Maps & Format",
         sub: this.plugin.settings.visualEmbedMode === "url" ? "Web links" : "Saved files",
       },
     ];
@@ -818,6 +824,7 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
 
     const describeItem = (item: SelectionPillItem): string => {
       if (item.type === "explain") return "Built-in · Explains highlighted text using your Explain prompt";
+      if (item.type === "flowchart") return "Built-in · Creates a colorful exam-ready Mermaid flowchart below the selected heading/topic";
       if (item.type === "images") return "Built-in · Searches visuals & diagrams for your selection";
       if (item.type === "ai-mode") return "Built-in · Opens your selection directly in Google AI Mode";
       return "Custom AI button · Uses your configured AI keys with the prompt below";
@@ -1160,6 +1167,66 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
       new Notice("Prompt buttons reset to defaults.");
       this.display();
     });
+
+    this.addSectionHeading(
+      parent,
+      "Autoformat & Mermaid Mind Map Prompts",
+      "Customize instructions for formatting raw pasted notes and building colorful exam-ready Mermaid flowcharts.",
+    );
+
+    new Setting(parent)
+      .setName("Autoformat Note prompt")
+      .setDesc("Formats plain/pasted notes into structured Markdown while keeping all wording, embeds & properties intact.")
+      .addTextArea((ta) => {
+        ta.inputEl.rows = 5;
+        ta.inputEl.style.width = "100%";
+        ta.inputEl.style.minWidth = "260px";
+        ta
+          .setPlaceholder(DEFAULT_AUTOFORMAT_PROMPT)
+          .setValue(this.plugin.settings.noteAutoformatPrompt || DEFAULT_AUTOFORMAT_PROMPT)
+          .onChange(async (val) => {
+            this.plugin.settings.noteAutoformatPrompt = val;
+            await this.plugin.saveSettings();
+          });
+      })
+      .addExtraButton((btn) =>
+        btn
+          .setIcon("rotate-ccw")
+          .setTooltip("Reset Autoformat prompt to default")
+          .onClick(async () => {
+            this.plugin.settings.noteAutoformatPrompt = DEFAULT_AUTOFORMAT_PROMPT;
+            await this.plugin.saveSettings();
+            new Notice("Autoformat prompt reset to default.");
+            this.display();
+          }),
+      );
+
+    new Setting(parent)
+      .setName("Mermaid Mind Map / Flowchart prompt")
+      .setDesc("Controls how whole-note Mind Maps and topic Flowcharts organize concepts, arguments & pastel colors.")
+      .addTextArea((ta) => {
+        ta.inputEl.rows = 6;
+        ta.inputEl.style.width = "100%";
+        ta.inputEl.style.minWidth = "260px";
+        ta
+          .setPlaceholder(DEFAULT_MERMAID_MINDMAP_PROMPT)
+          .setValue(this.plugin.settings.noteMermaidPrompt || DEFAULT_MERMAID_MINDMAP_PROMPT)
+          .onChange(async (val) => {
+            this.plugin.settings.noteMermaidPrompt = val;
+            await this.plugin.saveSettings();
+          });
+      })
+      .addExtraButton((btn) =>
+        btn
+          .setIcon("rotate-ccw")
+          .setTooltip("Reset Mermaid Mind Map prompt to default")
+          .onClick(async () => {
+            this.plugin.settings.noteMermaidPrompt = DEFAULT_MERMAID_MINDMAP_PROMPT;
+            await this.plugin.saveSettings();
+            new Notice("Mermaid Mind Map prompt reset to default.");
+            this.display();
+          }),
+      );
 
     const advVisual = parent.createEl("details", { cls: "plato-advanced-box" });
     advVisual.createEl("summary", {

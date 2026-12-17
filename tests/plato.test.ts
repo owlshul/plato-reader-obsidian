@@ -35,6 +35,17 @@ import {
 } from "../src/visualQueryHelpers.ts";
 import { computePillPosition } from "../src/floatingPill.ts";
 import { importFromPlatoReaderDesktop } from "../src/platoConfigImporter.ts";
+import {
+  checkContentIntegrity,
+  extractSectionForSelection,
+  insertMermaidAfterSelection,
+  insertMermaidAtTopOfNote,
+  maskPreservedBlocks,
+  restorePreservedBlocks,
+  sanitizeMermaidDiagram,
+  splitNoteIntoFormatChunks,
+  unwrapFormattedMarkdown,
+} from "../src/noteStudioHelpers.ts";
 import { ANSHUL_MODEL_CHAIN, DEFAULT_SELECTION_PILL_ITEMS, applyAnshulConfig, createDefaultSettings } from "../src/types.ts";
 
 test("extractNoteContext returns full note and heading breadcrumb for short notes", () => {
@@ -682,4 +693,74 @@ test("parseSvgNaturalSize resolves viewBox and pixel dimensions cleanly", () => 
     width: 640,
     height: 320,
   });
+});
+
+test("note studio helpers preserve blocks/frontmatter, enforce retention, and insert Mermaid cleanly", () => {
+  const raw = [
+    "---",
+    "tags: [psir, plato]",
+    "---",
+    "Plato's theory of Forms separates eternal ideas from changing shadows.",
+    "",
+    "```visual-gallery",
+    '{"slides":[{"url":"https://example.com/forms.png"}]}',
+    "```",
+    "",
+    "## Justice in Republic",
+    "Harmony of Reason, Spirit, and Appetite inside soul and polis.",
+    "",
+    "## Philosopher King",
+    "Rule by knowledge rather than opinion.",
+  ].join("\n");
+
+  const masked = maskPreservedBlocks(raw);
+  assert.ok(masked.frontmatter.includes("tags: [psir, plato]"));
+  assert.equal(masked.blocks.length, 1);
+  assert.ok(masked.body.includes("[[PLATO_BLOCK_0]]"));
+
+  const formattedBody = unwrapFormattedMarkdown(
+    "```markdown\n# Plato Notes\n\nPlato's **Theory of Forms** separates eternal ideas from changing shadows.\n\n[[PLATO_BLOCK_0]]\n\n## Justice in Republic\nHarmony of **Reason**, **Spirit**, and **Appetite** inside soul and polis.\n\n## Philosopher King\nRule by knowledge rather than opinion.\n```",
+  );
+  const okCheck = checkContentIntegrity(masked.body, formattedBody, masked.blocks.length);
+  assert.equal(okCheck.ok, true);
+
+  const shortCheck = checkContentIntegrity(masked.body, "# Plato\nShort summary only.", masked.blocks.length);
+  assert.equal(shortCheck.ok, false);
+
+  const restored = restorePreservedBlocks(formattedBody, masked);
+  assert.equal(restored.missingBlockTokens.length, 0);
+  assert.ok(restored.markdown.startsWith("---\ntags: [psir, plato]\n---"));
+  assert.ok(restored.markdown.includes("```visual-gallery"));
+
+  assert.equal(splitNoteIntoFormatChunks("A".repeat(400) + "\n\n" + "B".repeat(400), 500).length, 2);
+
+  const headingSection = extractSectionForSelection({
+    noteTitle: "Plato",
+    noteText: raw,
+    selection: "## Justice in Republic",
+  });
+  assert.equal(headingSection.isHeadingSelection, true);
+  assert.equal(headingSection.title, "Justice in Republic");
+  assert.ok(headingSection.sectionText.includes("Reason, Spirit, and Appetite"));
+  assert.equal(headingSection.sectionText.includes("Philosopher King"), false);
+
+  const diagram = sanitizeMermaidDiagram(
+    "Here is your chart:\n```mermaid\nflowchart TD\n  A[Justice (Soul & Polis)] --> B[Reason: Wisdom]\n  classDef pillar fill:#e2ecf7,stroke:#5d7fa3,color:#3d3544\n```",
+  );
+  assert.equal(diagram.valid, true);
+  assert.ok(diagram.code.includes('A["Justice (Soul & Polis)"]'));
+  assert.ok(diagram.code.includes("%%{init:"));
+
+  const atTop = insertMermaidAtTopOfNote(raw, diagram.fencedMarkdown);
+  assert.ok(atTop.indexOf("```mermaid") > atTop.indexOf("tags: [psir, plato]"));
+  assert.ok(atTop.indexOf("```mermaid") < atTop.indexOf("Plato's theory of Forms"));
+
+  const belowHeading = insertMermaidAfterSelection({
+    noteText: raw,
+    selection: "## Justice in Republic",
+    fencedMermaid: diagram.fencedMarkdown,
+    headingLineIndex: headingSection.headingLineIndex,
+  });
+  assert.ok(belowHeading.indexOf("```mermaid") > belowHeading.indexOf("## Justice in Republic"));
+  assert.ok(belowHeading.indexOf("```mermaid") < belowHeading.indexOf("Harmony of Reason"));
 });

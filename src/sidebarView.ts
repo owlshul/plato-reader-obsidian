@@ -1,4 +1,4 @@
-import { Component, ItemView, MarkdownRenderer, Notice, Platform, WorkspaceLeaf } from "obsidian";
+import { Component, ItemView, MarkdownRenderer, Notice, Platform, WorkspaceLeaf, setIcon } from "obsidian";
 import { AIProvider, PlatoReaderSettings, SidebarEntry, SidebarSession } from "./types";
 import { findCandidatesForSuggestion, rankCandidatesLocally } from "./visualImageSearch";
 import {
@@ -27,7 +27,7 @@ import type {
 
 export const PLATO_SIDEBAR_VIEW_TYPE = "plato-reader-sidebar";
 
-export type PlatoSidebarMode = "explain" | "images" | "ai-mode";
+export type PlatoSidebarMode = "explain" | "images" | "ai-mode" | "tools";
 
 export interface SidebarFocusedSelection {
   text: string;
@@ -774,7 +774,19 @@ export interface SidebarCallbacks {
   onRetryEntry: (entryId: string, useNextModel: boolean) => void;
   getModelChoices: () => SidebarModelChoice[];
   onSelectModel: (provider: AIProvider, model: string, rerollEntryId?: string) => void;
-  onOpenSettings: () => void;
+  onOpenSettings: (step?: "connect" | "explain" | "visuals") => void;
+  // Note Autoformat & Mermaid Mind Map callbacks
+  onAutoformatActiveNote: (
+    onProgress?: (statusText: string) => void,
+  ) => Promise<{ formattedChunks: number; wordRatio: number; noteTitle: string }>;
+  onUndoLastAutoformat: () => Promise<boolean>;
+  canUndoAutoformat: () => boolean;
+  onGenerateWholeNoteFlowchart: () => Promise<{ mermaidMarkdown: string; noteTitle: string }>;
+  onGenerateSelectionFlowchart: () => Promise<{
+    mermaidMarkdown: string;
+    topicTitle: string;
+    noteTitle: string;
+  }>;
   // Unified Visuals & Google AI Mode callbacks
   getSettings: () => PlatoReaderSettings;
   getSearchConfig: () => VisualSearchConfig;
@@ -813,6 +825,7 @@ export class PlatoSidebarView extends ItemView {
   private headerEl!: HTMLDivElement;
   private tabUnderstandBtn!: HTMLButtonElement;
   private tabVisualsBtn!: HTMLButtonElement;
+  private tabToolsBtn!: HTMLButtonElement;
   private headerNewBtn!: HTMLButtonElement;
   private understandEngine: "fast" | "google" = "fast";
 
@@ -822,6 +835,13 @@ export class PlatoSidebarView extends ItemView {
   private historyContainerEl!: HTMLDivElement;
   private googleWebPaneEl!: HTMLDivElement;
   private gridPaneEl!: HTMLDivElement;
+  private toolsPaneEl!: HTMLDivElement;
+  private toolsNoteBadgeEl!: HTMLDivElement;
+  private toolsFormatStatusEl!: HTMLDivElement;
+  private toolsUndoBtnEl!: HTMLButtonElement;
+  private toolsMapStatusEl!: HTMLDivElement;
+  private toolsMapPreviewEl!: HTMLDivElement;
+  private lastGeneratedMermaidMd = "";
   private webFloatBarEl!: HTMLDivElement;
 
   // Dock 1: Understand (Fast AI + Google Web synthesis)
@@ -924,9 +944,9 @@ export class PlatoSidebarView extends ItemView {
       gallery: `<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>`,
     };
 
-    // ─── Ultra-Slim 2-Tab Header: Understand | Visuals + New & Settings Icons ───
+    // ─── Ultra-Slim 3-Tab Header: Understand | Visuals | Tools + New & Settings Icons ───
     this.headerEl = container.createDiv({ cls: "plato-sidebar-header" });
-    const modeSeg = this.headerEl.createDiv({ cls: "plato-mode-seg is-two-tab", attr: { role: "tablist" } });
+    const modeSeg = this.headerEl.createDiv({ cls: "plato-mode-seg", attr: { role: "tablist" } });
     this.tabUnderstandBtn = modeSeg.createEl("button", {
       cls: "plato-mode-tab is-active",
       text: "Understand",
@@ -937,12 +957,20 @@ export class PlatoSidebarView extends ItemView {
       text: "Visuals",
       attr: { type: "button", title: "Find, browse, and organize diagrams" },
     });
+    this.tabToolsBtn = modeSeg.createEl("button", {
+      cls: "plato-mode-tab",
+      text: "Tools",
+      attr: { type: "button", title: "Autoformat notes and generate Mermaid Mind Maps" },
+    });
 
     this.tabUnderstandBtn.addEventListener("click", () => {
       this.switchPrimaryMode(this.understandEngine === "google" ? "ai-mode" : "explain");
     });
     this.tabVisualsBtn.addEventListener("click", () => {
       this.switchPrimaryMode("images");
+    });
+    this.tabToolsBtn.addEventListener("click", () => {
+      this.switchPrimaryMode("tools");
     });
 
     const headerActions = this.headerEl.createDiv({ cls: "plato-header-actions" });
@@ -952,6 +980,14 @@ export class PlatoSidebarView extends ItemView {
     });
     this.headerNewBtn.innerHTML = plusSvg;
     this.headerNewBtn.addEventListener("click", () => {
+      if (this.mode === "tools") {
+        this.toolsFormatStatusEl?.setText("");
+        this.toolsMapStatusEl?.setText("");
+        this.lastGeneratedMermaidMd = "";
+        this.toolsMapPreviewEl?.empty();
+        if (this.toolsMapPreviewEl) this.toolsMapPreviewEl.style.display = "none";
+        return;
+      }
       if (this.mode === "images") {
         this.searchInputEl.value = "";
         this.currentQuery = "";
@@ -994,6 +1030,9 @@ export class PlatoSidebarView extends ItemView {
     this.googleWebPaneEl.style.display = "none";
     this.gridPaneEl = this.mainStageEl.createDiv({ cls: "plato-explore-grid" });
     this.gridPaneEl.style.display = "none";
+    this.toolsPaneEl = this.mainStageEl.createDiv({ cls: "plato-tools-pane" });
+    this.toolsPaneEl.style.display = "none";
+    this.buildToolsPane();
 
     // Contextual floating capture bar (lives ON the Google AI Mode reply surface)
     this.webFloatBarEl = this.mainStageEl.createDiv({ cls: "plato-web-float-bar" });
@@ -1525,6 +1564,7 @@ export class PlatoSidebarView extends ItemView {
       "title",
       noteTitle ? `PlatoReader · ${noteTitle}` : "PlatoReader",
     );
+    this.refreshToolsState();
   }
 
   refreshFocusedSelection(): void {
@@ -1600,6 +1640,10 @@ export class PlatoSidebarView extends ItemView {
     this.renderTagsRow();
 
     if (nextMode === "explain") return;
+    if (nextMode === "tools") {
+      this.refreshToolsState();
+      return;
+    }
 
     const focusedText = this.callbacks.getFocusedSelection()?.text.replace(/\s+/g, " ").trim() ?? "";
     const q = this.resolveEffectiveQuery();
@@ -1640,19 +1684,30 @@ export class PlatoSidebarView extends ItemView {
     if (!this.mainStageEl || !this.understandDockEl || !this.visualsDockEl) return;
     const isVisuals = this.mode === "images";
     const isGoogleAi = this.mode === "ai-mode";
+    const isTools = this.mode === "tools";
 
-    this.understandDockEl.style.display = isVisuals ? "none" : "flex";
+    this.understandDockEl.style.display = !isVisuals && !isTools ? "flex" : "none";
     this.visualsDockEl.style.display = isVisuals ? "flex" : "none";
+    if (this.toolsPaneEl) {
+      this.toolsPaneEl.style.display = isTools ? "flex" : "none";
+    }
 
-    this.tabUnderstandBtn?.toggleClass("is-active", !isVisuals);
+    this.tabUnderstandBtn?.toggleClass("is-active", !isVisuals && !isTools);
     this.tabVisualsBtn?.toggleClass("is-active", isVisuals);
+    this.tabToolsBtn?.toggleClass("is-active", isTools);
     this.engineFastBtnEl?.toggleClass("is-active", !isGoogleAi);
     this.engineGoogleBtnEl?.toggleClass("is-active", isGoogleAi);
 
     if (this.headerNewBtn) {
       this.headerNewBtn.setAttribute(
         "title",
-        isVisuals ? "Reset visuals search" : isGoogleAi ? "Reset Google AI Mode" : "New explanation session",
+        isTools
+          ? "Clear status"
+          : isVisuals
+            ? "Reset visuals search"
+            : isGoogleAi
+              ? "Reset Google AI Mode"
+              : "New explanation session",
       );
     }
     if (this.historyBtnEl) {
@@ -1697,6 +1752,9 @@ export class PlatoSidebarView extends ItemView {
 
     this.googleWebPaneEl.style.display = showingWeb ? "flex" : "none";
     this.gridPaneEl.style.display = isVisuals && this.imagesViewMode === "grid" ? "flex" : "none";
+    if (this.toolsPaneEl) {
+      this.toolsPaneEl.style.display = this.mode === "tools" ? "flex" : "none";
+    }
     this.syncWebFloatBarVisibility();
   }
 
@@ -3004,6 +3062,202 @@ export class PlatoSidebarView extends ItemView {
       cls: "plato-sidebar-empty-desc",
       text: "Search below or click Auto-illustrate to find Wikimedia and web diagrams.",
     });
+  }
+
+  // ─── Tools Tab: Autoformat & Mermaid Mind Maps ───
+
+  private buildToolsPane(): void {
+    this.toolsPaneEl.empty();
+
+    this.toolsNoteBadgeEl = this.toolsPaneEl.createDiv({ cls: "plato-tools-note-pill" });
+
+    // Card 1: Autoformat Note
+    const formatCard = this.toolsPaneEl.createDiv({ cls: "plato-tools-card" });
+    const formatHead = formatCard.createDiv({ cls: "plato-tools-card-head" });
+    const formatTitleWrap = formatHead.createDiv({ cls: "plato-tools-card-title" });
+    const formatIcon = formatTitleWrap.createSpan({ cls: "plato-tools-card-icon" });
+    setIcon(formatIcon, "align-left");
+    formatTitleWrap.createSpan({ text: "Autoformat Note" });
+    const formatPromptBtn = formatHead.createEl("button", {
+      cls: "plato-tools-link-btn",
+      text: "Prompt",
+      attr: { type: "button", title: "Edit Autoformat prompt in Settings" },
+    });
+    formatPromptBtn.addEventListener("click", () => {
+      this.callbacks.onOpenSettings("visuals");
+    });
+
+    formatCard.createEl("p", {
+      cls: "plato-tools-card-desc",
+      text: "Clean up pasted or unformatted text into clear Markdown headings, lists & bold terms without removing any content or embeds.",
+    });
+
+    const formatBtns = formatCard.createDiv({ cls: "plato-tools-card-actions" });
+    const autoformatBtn = formatBtns.createEl("button", {
+      cls: "plato-action-btn is-primary",
+      attr: { type: "button" },
+    });
+    const autoformatIcon = autoformatBtn.createSpan({ cls: "plato-tools-btn-icon" });
+    setIcon(autoformatIcon, "wand-2");
+    const autoformatLabel = autoformatBtn.createSpan({ text: "Autoformat Note" });
+
+    this.toolsUndoBtnEl = formatBtns.createEl("button", {
+      cls: "plato-action-btn",
+      text: "Undo Format",
+      attr: { type: "button", title: "Restore note text from before the last autoformat" },
+    });
+
+    this.toolsFormatStatusEl = formatCard.createDiv({ cls: "plato-tools-status" });
+
+    autoformatBtn.addEventListener("click", async () => {
+      autoformatBtn.disabled = true;
+      autoformatLabel.setText("Formatting...");
+      this.toolsFormatStatusEl.removeClass("is-error", "is-ok");
+      this.toolsFormatStatusEl.setText("Reading active note...");
+      try {
+        const res = await this.callbacks.onAutoformatActiveNote((status) => {
+          this.toolsFormatStatusEl.setText(status);
+        });
+        const pct = Math.round(res.wordRatio * 100);
+        this.toolsFormatStatusEl.addClass("is-ok");
+        this.toolsFormatStatusEl.setText(
+          `Formatted "${res.noteTitle}" (${pct}% words retained · Ctrl/Cmd+Z or Undo works).`,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.toolsFormatStatusEl.addClass("is-error");
+        this.toolsFormatStatusEl.setText(msg);
+      } finally {
+        autoformatBtn.disabled = false;
+        autoformatLabel.setText("Autoformat Note");
+        this.refreshToolsState();
+      }
+    });
+
+    this.toolsUndoBtnEl.addEventListener("click", async () => {
+      const ok = await this.callbacks.onUndoLastAutoformat();
+      if (ok) {
+        this.toolsFormatStatusEl.removeClass("is-error");
+        this.toolsFormatStatusEl.addClass("is-ok");
+        this.toolsFormatStatusEl.setText("Restored note text before last format.");
+      }
+      this.refreshToolsState();
+    });
+
+    // Card 2: Colorful Mermaid Mind Map / Flowchart
+    const mapCard = this.toolsPaneEl.createDiv({ cls: "plato-tools-card" });
+    const mapHead = mapCard.createDiv({ cls: "plato-tools-card-head" });
+    const mapTitleWrap = mapHead.createDiv({ cls: "plato-tools-card-title" });
+    const mapIcon = mapTitleWrap.createSpan({ cls: "plato-tools-card-icon" });
+    setIcon(mapIcon, "git-fork");
+    mapTitleWrap.createSpan({ text: "Mermaid Mind Map" });
+    const mapPromptBtn = mapHead.createEl("button", {
+      cls: "plato-tools-link-btn",
+      text: "Prompt",
+      attr: { type: "button", title: "Edit Mind Map / Flowchart prompt in Settings" },
+    });
+    mapPromptBtn.addEventListener("click", () => {
+      this.callbacks.onOpenSettings("visuals");
+    });
+
+    mapCard.createEl("p", {
+      cls: "plato-tools-card-desc",
+      text: "Build a colorful, exam-replicable conceptual flowchart showing key arguments, thinkers & links, inserted right at the top of your note.",
+    });
+
+    const mapBtns = mapCard.createDiv({ cls: "plato-tools-card-actions" });
+    const wholeMapBtn = mapBtns.createEl("button", {
+      cls: "plato-action-btn is-primary",
+      attr: { type: "button" },
+    });
+    const wholeMapIcon = wholeMapBtn.createSpan({ cls: "plato-tools-btn-icon" });
+    setIcon(wholeMapIcon, "network");
+    const wholeMapLabel = wholeMapBtn.createSpan({ text: "Insert Mind Map at Top" });
+
+    const topicMapBtn = mapBtns.createEl("button", {
+      cls: "plato-action-btn",
+      text: "Flowchart Selection",
+      attr: { type: "button", title: "Select a heading or passage in your note first" },
+    });
+
+    this.toolsMapStatusEl = mapCard.createDiv({ cls: "plato-tools-status" });
+    this.toolsMapPreviewEl = mapCard.createDiv({ cls: "plato-tools-mermaid-preview" });
+    this.toolsMapPreviewEl.style.display = "none";
+
+    const renderMapPreview = async (mermaidMd: string) => {
+      this.lastGeneratedMermaidMd = mermaidMd;
+      this.toolsMapPreviewEl.empty();
+      if (!mermaidMd) {
+        this.toolsMapPreviewEl.style.display = "none";
+        return;
+      }
+      this.toolsMapPreviewEl.style.display = "block";
+      await MarkdownRenderer.render(
+        this.app,
+        mermaidMd,
+        this.toolsMapPreviewEl,
+        "",
+        this.renderComponent,
+      );
+    };
+
+    wholeMapBtn.addEventListener("click", async () => {
+      wholeMapBtn.disabled = true;
+      wholeMapLabel.setText("Generating...");
+      this.toolsMapStatusEl.removeClass("is-error", "is-ok");
+      this.toolsMapStatusEl.setText("Synthesizing whole-note conceptual Mind Map...");
+      try {
+        const res = await this.callbacks.onGenerateWholeNoteFlowchart();
+        this.toolsMapStatusEl.addClass("is-ok");
+        this.toolsMapStatusEl.setText(`Inserted Mind Map at top of "${res.noteTitle}".`);
+        await renderMapPreview(res.mermaidMarkdown);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.toolsMapStatusEl.addClass("is-error");
+        this.toolsMapStatusEl.setText(msg);
+      } finally {
+        wholeMapBtn.disabled = false;
+        wholeMapLabel.setText("Insert Mind Map at Top");
+      }
+    });
+
+    topicMapBtn.addEventListener("click", async () => {
+      topicMapBtn.disabled = true;
+      topicMapBtn.setText("Generating...");
+      this.toolsMapStatusEl.removeClass("is-error", "is-ok");
+      this.toolsMapStatusEl.setText("Generating topic flowchart for selection...");
+      try {
+        const res = await this.callbacks.onGenerateSelectionFlowchart();
+        this.toolsMapStatusEl.addClass("is-ok");
+        this.toolsMapStatusEl.setText(`Inserted flowchart for "${res.topicTitle}" into "${res.noteTitle}".`);
+        await renderMapPreview(res.mermaidMarkdown);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.toolsMapStatusEl.addClass("is-error");
+        this.toolsMapStatusEl.setText(msg);
+      } finally {
+        topicMapBtn.disabled = false;
+        topicMapBtn.setText("Flowchart Selection");
+      }
+    });
+
+    this.refreshToolsState();
+  }
+
+  refreshToolsState(): void {
+    if (!this.toolsPaneEl) return;
+    const title = this.callbacks.getActiveNoteTitle();
+    if (this.toolsNoteBadgeEl) {
+      this.toolsNoteBadgeEl.setText(title ? `Active note: ${title}` : "Open a Markdown note to use Tools");
+    }
+    if (this.toolsUndoBtnEl) {
+      const canUndo = this.callbacks.canUndoAutoformat();
+      this.toolsUndoBtnEl.disabled = !canUndo;
+      this.toolsUndoBtnEl.style.display = canUndo ? "inline-flex" : "none";
+    }
+    if (this.lastGeneratedMermaidMd && this.toolsMapPreviewEl && this.toolsMapPreviewEl.childElementCount === 0) {
+      this.toolsMapPreviewEl.style.display = "block";
+    }
   }
 
   private async triggerFindVisualsForNote(btn?: HTMLButtonElement): Promise<void> {

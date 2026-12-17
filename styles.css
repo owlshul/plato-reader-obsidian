@@ -3598,6 +3598,151 @@
   }
 }
 
+/* ─── Sidebar Tools Tab (Autoformat & Mermaid Mind Map) ─── */
+.plato-tools-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 10px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plato-tools-note-pill {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  padding: 5px 9px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.plato-tools-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+}
+
+.plato-tools-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.plato-tools-card-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.plato-tools-card-icon,
+.plato-tools-btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.plato-tools-card-icon svg,
+.plato-tools-btn-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.plato-tools-link-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 5px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.plato-tools-link-btn:hover {
+  color: var(--text-normal);
+  background: var(--background-modifier-hover);
+}
+
+.plato-tools-card-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.plato-tools-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.plato-tools-card .plato-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+.plato-tools-card .plato-action-btn.is-primary {
+  background: var(--interactive-accent, #c78b4b);
+  border-color: var(--interactive-accent, #c78b4b);
+  color: var(--text-on-accent, #ffffff);
+}
+
+.plato-tools-card .plato-action-btn.is-primary:hover {
+  filter: brightness(1.06);
+}
+
+.plato-tools-status {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  min-height: 0;
+}
+
+.plato-tools-status:empty {
+  display: none;
+}
+
+.plato-tools-status.is-ok {
+  color: var(--text-normal);
+}
+
+.plato-tools-status.is-error {
+  color: var(--text-error, #e06c75);
+}
+
+.plato-tools-mermaid-preview {
+  margin-top: 2px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  overflow-x: auto;
+}
+
+.plato-tools-mermaid-preview .mermaid svg {
+  max-width: 100%;
+  height: auto;
+}
+
+
 
 
 

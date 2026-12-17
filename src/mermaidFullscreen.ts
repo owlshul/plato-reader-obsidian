@@ -104,6 +104,9 @@ export class MermaidFullscreenModal extends Modal {
     }
 
     this.canvasEl = this.stageEl.createDiv({ cls: "mermaid plato-mermaid-modal-canvas" });
+    if (this.sourceMermaidEl.dataset.colored) {
+      this.canvasEl.dataset.colored = this.sourceMermaidEl.dataset.colored;
+    }
 
     let fallbackRect: SvgSize | null = null;
     try {
@@ -258,12 +261,28 @@ export class MermaidFullscreenModal extends Modal {
   }
 }
 
+function hasCustomMermaidColors(svg: SVGSVGElement): boolean {
+  if (svg.querySelector('.node [style*="fill"], [class*="section-"]')) {
+    return true;
+  }
+  const styleText = svg.querySelector("style")?.textContent ?? "";
+  // Custom classDef rules add fill rules targeting named classes beyond Mermaid defaults
+  return /\.[A-Za-z0-9_-]+\s*>\s*(?:rect|polygon|circle|ellipse|path)\s*\{[^}]*fill:/i.test(
+    styleText,
+  );
+}
+
 export function decorateMermaidDiagrams(app: App, root: ParentNode): void {
   const candidates = Array.from(root.querySelectorAll<HTMLElement>(".mermaid"));
   for (const container of candidates) {
     if (container.closest(".plato-mermaid-modal")) continue;
     const svg = container.querySelector("svg");
     if (!svg) continue;
+    if (hasCustomMermaidColors(svg)) {
+      container.dataset.colored = "true";
+    } else {
+      delete container.dataset.colored;
+    }
     if (container.querySelector(".plato-mermaid-fs-btn")) continue;
 
     container.classList.add("plato-mermaid-host");
