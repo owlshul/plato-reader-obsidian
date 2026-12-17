@@ -99,23 +99,62 @@
   cursor: grab;
   user-select: none;
   overflow: hidden;
-  transition: height 0.16s ease, opacity 0.14s ease, border-bottom-width 0.16s ease;
+  transition: transform 0.16s ease, opacity 0.14s ease;
 }
 
-.plato-popover.is-chrome-hidden .plato-popover-header {
-  height: 0;
+.plato-popover.is-overlay-chrome .plato-popover-header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 6;
+  will-change: transform, opacity;
+}
+
+.plato-popover.is-overlay-chrome .plato-popover-body {
+  padding: 0 12px;
+}
+
+.plato-popover.is-overlay-chrome .plato-explanation-scroll {
+  padding-top: 38px;
+  padding-bottom: 50px;
+}
+
+.plato-popover.is-overlay-chrome .plato-bottom-dock {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 6;
+  padding: 5px 12px 7px;
+  background: var(--background-primary);
+  border-top: 1px solid var(--background-modifier-border);
+  transition: transform 0.16s ease, opacity 0.14s ease;
+  will-change: transform, opacity;
+}
+
+.plato-popover.is-overlay-chrome .plato-bottom-dock .plato-bottom-bar {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
+.plato-popover.is-overlay-chrome .plato-bottom-dock .plato-doubt-bar {
+  margin-top: 0;
+  margin-bottom: 6px;
+  padding-top: 0;
+  border-top: none;
+}
+
+.plato-popover.is-overlay-chrome.is-chrome-hidden .plato-popover-header {
+  transform: translateY(-100%);
   opacity: 0;
-  border-bottom-width: 0;
   pointer-events: none;
 }
 
-.plato-popover.is-chrome-hidden .plato-bottom-bar {
-  max-height: 0;
+.plato-popover.is-overlay-chrome.is-chrome-hidden .plato-bottom-dock {
+  transform: translateY(100%);
   opacity: 0;
-  margin-top: 0;
-  padding-top: 0;
-  border-top-width: 0;
-  overflow: hidden;
   pointer-events: none;
 }
 
@@ -438,7 +477,7 @@
   height: 24px;
   cursor: nwse-resize;
   touch-action: none;
-  z-index: 4;
+  z-index: 8;
 }
 
 .plato-popover-resize-handle::after {
@@ -685,6 +724,19 @@
 
 .plato-popover.is-mobile .plato-popover-body {
   padding: 7px 10px 6px;
+}
+
+.plato-popover.is-mobile.is-overlay-chrome .plato-popover-body {
+  padding: 0 10px;
+}
+
+.plato-popover.is-mobile.is-overlay-chrome .plato-explanation-scroll {
+  padding-top: 36px;
+  padding-bottom: 48px;
+}
+
+.plato-popover.is-mobile.is-overlay-chrome .plato-bottom-dock {
+  padding: 5px 10px 6px;
 }
 
 .plato-popover.is-mobile .plato-quote-box {

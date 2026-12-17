@@ -43,6 +43,7 @@ export class ExplanationPopover {
   private currentSourcePath = "";
   private slowLoadingTimer: number | null = null;
   private activeScrollEl: HTMLElement | null = null;
+  private hoveringChromeEdge = false;
 
   // Drag & resize state (mouse + touch)
   private dragActive = false;
@@ -130,14 +131,21 @@ export class ExplanationPopover {
       const r = this.root.getBoundingClientRect();
       const nearTop = e.clientY - r.top <= 34;
       const nearBottom = r.bottom - e.clientY <= 44;
-      if (nearTop || nearBottom) {
+      this.hoveringChromeEdge = nearTop || nearBottom;
+      if (this.hoveringChromeEdge) {
         this.root.classList.remove("is-chrome-hidden");
       }
     });
 
     this.root.addEventListener("mouseleave", () => {
+      this.hoveringChromeEdge = false;
       if (!this.isOpen || !this.activeScrollEl) return;
-      if (this.activeScrollEl.scrollTop > 14 && !this.root.querySelector(".plato-doubt-bar:focus-within")) {
+      const scrollable = this.activeScrollEl.scrollHeight > this.activeScrollEl.clientHeight + 8;
+      if (
+        scrollable &&
+        this.activeScrollEl.scrollTop > 18 &&
+        !this.root.querySelector(".plato-doubt-bar:focus-within")
+      ) {
         this.root.classList.add("is-chrome-hidden");
       }
     });
@@ -411,6 +419,12 @@ export class ExplanationPopover {
     }
   }
 
+  private resetChromeState(overlayChrome = false): void {
+    this.hoveringChromeEdge = false;
+    this.root.classList.remove("is-chrome-hidden");
+    this.root.classList.toggle("is-overlay-chrome", overlayChrome);
+  }
+
   showLoading(params: {
     selection: string;
     noteTitle: string;
@@ -420,7 +434,7 @@ export class ExplanationPopover {
   }): void {
     this.clearSlowTimer();
     this.activeScrollEl = null;
-    this.root.classList.remove("is-chrome-hidden");
+    this.resetChromeState(false);
     this.isLoading = true;
     this.updateHeader(params.noteTitle, params.sectionDisplay);
     this.bodyEl.empty();
@@ -483,7 +497,7 @@ export class ExplanationPopover {
   }): Promise<void> {
     this.clearSlowTimer();
     this.isLoading = false;
-    this.root.classList.remove("is-chrome-hidden");
+    this.resetChromeState(true);
     this.currentExplanationMarkdown = params.explanationMarkdown;
     this.currentNoteContext = params.noteContext ?? "";
     this.currentSourcePath = params.sourcePath;
@@ -577,7 +591,8 @@ export class ExplanationPopover {
 
     const doubtThread = scrollArea.createDiv({ cls: "plato-doubt-thread" });
 
-    const doubtBar = this.bodyEl.createDiv({ cls: "plato-doubt-bar" });
+    const bottomDock = this.bodyEl.createDiv({ cls: "plato-bottom-dock" });
+    const doubtBar = bottomDock.createDiv({ cls: "plato-doubt-bar" });
     doubtBar.style.display = "none";
 
     const doubtInput = doubtBar.createEl("input", {
@@ -631,7 +646,7 @@ export class ExplanationPopover {
       window.setTimeout(() => this.clampToViewport(), 250);
     });
 
-    const bottomBar = this.bodyEl.createDiv({ cls: "plato-bottom-bar" });
+    const bottomBar = bottomDock.createDiv({ cls: "plato-bottom-bar" });
     const btnGroup = bottomBar.createDiv({ cls: "plato-btn-group" });
 
     const runCopy = async (onDone?: () => void) => {
@@ -657,6 +672,7 @@ export class ExplanationPopover {
       const show = doubtBar.style.display === "none";
       doubtBar.style.display = show ? "flex" : "none";
       if (show) {
+        this.root.classList.remove("is-chrome-hidden");
         doubtInput.focus();
         window.setTimeout(() => this.clampToViewport(), 250);
       }
@@ -797,25 +813,45 @@ export class ExplanationPopover {
       });
     }
 
-    // Responsively auto-hide header & bottom bar when scrolling down; reveal on scroll up
+    // Responsively auto-hide overlay header & bottom dock on scroll down; reveal on deliberate scroll up
     let lastScrollTop = 0;
+    let downDist = 0;
+    let upDist = 0;
     scrollArea.addEventListener(
       "scroll",
       () => {
-        const st = scrollArea.scrollTop;
+        const maxScroll = Math.max(0, scrollArea.scrollHeight - scrollArea.clientHeight);
+        if (maxScroll <= 8) {
+          this.root.classList.remove("is-chrome-hidden");
+          lastScrollTop = 0;
+          downDist = 0;
+          upDist = 0;
+          return;
+        }
+        // Clamp rubber-band overscroll so bounce at top/bottom never flips scroll direction
+        const st = Math.max(0, Math.min(scrollArea.scrollTop, maxScroll));
         const delta = st - lastScrollTop;
         lastScrollTop = st;
-        if (st <= 4) {
+        if (st <= 8) {
+          downDist = 0;
+          upDist = 0;
           this.root.classList.remove("is-chrome-hidden");
           return;
         }
-        if (delta > 6 && st > 14 && document.activeElement !== doubtInput) {
-          this.root.classList.add("is-chrome-hidden");
-          if (!doubtInput.value.trim()) {
-            doubtBar.style.display = "none";
+        if (delta > 0) {
+          upDist = 0;
+          downDist += delta;
+          const doubtOpen = doubtBar.style.display !== "none" || document.activeElement === doubtInput;
+          if (downDist > 16 && st > 20 && !this.hoveringChromeEdge && !doubtOpen) {
+            this.root.classList.add("is-chrome-hidden");
           }
-        } else if (delta < -6) {
-          this.root.classList.remove("is-chrome-hidden");
+        } else if (delta < 0) {
+          downDist = 0;
+          upDist += -delta;
+          // Require deliberate upward scroll (22px) so micro-bounce at very bottom never reveals & flickers
+          if (upDist > 22) {
+            this.root.classList.remove("is-chrome-hidden");
+          }
         }
       },
       { passive: true },
@@ -829,7 +865,7 @@ export class ExplanationPopover {
   showQuickAsk(params: { modelDisplay: string; noteTitle?: string; initialText?: string }): void {
     this.clearSlowTimer();
     this.activeScrollEl = null;
-    this.root.classList.remove("is-chrome-hidden");
+    this.resetChromeState(false);
     this.updateHeader("Quick Ask", params.noteTitle ? `${params.noteTitle}` : params.modelDisplay);
     this.bodyEl.empty();
 
@@ -898,7 +934,7 @@ export class ExplanationPopover {
   showError(params: { selection: string; errorMessage: string }): void {
     this.clearSlowTimer();
     this.activeScrollEl = null;
-    this.root.classList.remove("is-chrome-hidden");
+    this.resetChromeState(false);
     this.isLoading = false;
     this.bodyEl.empty();
 
@@ -951,7 +987,7 @@ export class ExplanationPopover {
   close(): void {
     this.clearSlowTimer();
     this.activeScrollEl = null;
-    this.root.classList.remove("is-chrome-hidden");
+    this.resetChromeState(false);
     if (this.isLoading) {
       this.isLoading = false;
       this.callbacks.onStopRequest();
