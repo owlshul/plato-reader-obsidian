@@ -46,9 +46,13 @@ export class ExplanationPopover {
   private hoveringChromeEdge = false;
 
   // Drag & resize state (mouse + touch)
+  private dragPending = false;
   private dragActive = false;
+  private dragStartX = 0;
+  private dragStartY = 0;
   private dragOffsetX = 0;
   private dragOffsetY = 0;
+  private suppressNextClick = false;
 
   private resizeActive = false;
   private resizeStartX = 0;
@@ -163,12 +167,28 @@ export class ExplanationPopover {
 
     this.updatePinAppearance();
 
-    const startDrag = (clientX: number, clientY: number) => {
-      this.dragActive = true;
+    const beginDragPending = (clientX: number, clientY: number) => {
       const rect = this.root.getBoundingClientRect();
+      this.dragPending = true;
+      this.dragActive = false;
+      this.dragStartX = clientX;
+      this.dragStartY = clientY;
       this.dragOffsetX = clientX - rect.left;
       this.dragOffsetY = clientY - rect.top;
+    };
+
+    const promoteDragIfMoved = (clientX: number, clientY: number): boolean => {
+      if (this.dragActive) return true;
+      if (!this.dragPending) return false;
+      if (Math.hypot(clientX - this.dragStartX, clientY - this.dragStartY) < 4) {
+        return false;
+      }
+      this.dragPending = false;
+      this.dragActive = true;
+      this.suppressNextClick = true;
+      window.getSelection()?.removeAllRanges();
       this.root.classList.add("is-dragging");
+      return true;
     };
 
     const moveDrag = (clientX: number, clientY: number) => {
@@ -208,9 +228,13 @@ export class ExplanationPopover {
     };
 
     const endInteractions = () => {
+      this.dragPending = false;
       if (this.dragActive) {
         this.dragActive = false;
         this.root.classList.remove("is-dragging");
+        window.setTimeout(() => {
+          this.suppressNextClick = false;
+        }, 0);
       }
       if (this.resizeActive) {
         this.resizeActive = false;
@@ -218,20 +242,48 @@ export class ExplanationPopover {
       }
     };
 
-    // Header drag (mouse & touch)
-    this.headerEl.addEventListener("mousedown", (e) => {
-      if ((e.target as HTMLElement).closest("button")) return;
-      startDrag(e.clientX, e.clientY);
+    // Swallow click that immediately follows a body drag (e.g. from quote box)
+    this.root.addEventListener(
+      "click",
+      (e) => {
+        if (!this.suppressNextClick) return;
+        this.suppressNextClick = false;
+        e.preventDefault();
+        e.stopPropagation();
+      },
+      true,
+    );
+
+    // Drag window from top bar, bottom bar gaps, or empty/between-text space in body (Alt+drag works anywhere)
+    this.root.addEventListener("mousedown", (e) => {
+      this.suppressNextClick = false;
+      if (e.button !== 0 || this.resizeActive) return;
+      const target = e.target as HTMLElement | null;
+      if (this.isInteractiveDragExclusion(target) || this.isOnScrollbar(target, e.clientX)) {
+        return;
+      }
+      const inChromeBar = Boolean(target?.closest(".plato-popover-header, .plato-bottom-dock"));
+      if (!inChromeBar && !e.altKey && this.isPointOverText(e.clientX, e.clientY)) {
+        return;
+      }
+      beginDragPending(e.clientX, e.clientY);
       e.preventDefault();
     });
 
-    this.headerEl.addEventListener(
+    // Touch drag on non-scrollable chrome bars (keeps scrollArea touch-scrolling intact)
+    this.root.addEventListener(
       "touchstart",
       (e) => {
-        if ((e.target as HTMLElement).closest("button")) return;
+        this.suppressNextClick = false;
+        if (this.resizeActive) return;
+        const target = e.target as HTMLElement | null;
+        if (this.isInteractiveDragExclusion(target)) return;
+        if (!target?.closest(".plato-popover-header, .plato-bottom-dock, .plato-loading-box")) {
+          return;
+        }
         const touch = e.touches[0];
         if (!touch) return;
-        startDrag(touch.clientX, touch.clientY);
+        beginDragPending(touch.clientX, touch.clientY);
       },
       { passive: true },
     );
@@ -256,16 +308,18 @@ export class ExplanationPopover {
     );
 
     this.onDocMouseMove = (e: MouseEvent) => {
-      if (this.dragActive) moveDrag(e.clientX, e.clientY);
+      if (promoteDragIfMoved(e.clientX, e.clientY)) moveDrag(e.clientX, e.clientY);
       if (this.resizeActive) moveResize(e.clientX, e.clientY);
     };
     this.onDocMouseUp = () => endInteractions();
 
     this.onDocTouchMove = (e: TouchEvent) => {
-      if (!this.dragActive && !this.resizeActive) return;
+      if (!this.dragPending && !this.dragActive && !this.resizeActive) return;
       const touch = e.touches[0];
       if (!touch) return;
-      e.preventDefault();
+      if (promoteDragIfMoved(touch.clientX, touch.clientY) || this.resizeActive) {
+        e.preventDefault();
+      }
       if (this.dragActive) moveDrag(touch.clientX, touch.clientY);
       if (this.resizeActive) moveResize(touch.clientX, touch.clientY);
     };
@@ -302,6 +356,56 @@ export class ExplanationPopover {
     document.addEventListener("keydown", this.onDocKeyDown, true);
     window.visualViewport?.addEventListener("resize", this.onViewportChange);
     window.addEventListener("resize", this.onViewportChange);
+  }
+
+  private isInteractiveDragExclusion(target: HTMLElement | null): boolean {
+    if (!target) return true;
+    return Boolean(
+      target.closest(
+        "button, input, textarea, select, option, a, label, [contenteditable='true'], .plato-popover-resize-handle, .plato-more-menu, .plato-context-drawer-body, .plato-context-copy-btn",
+      ),
+    );
+  }
+
+  private isOnScrollbar(target: HTMLElement | null, clientX: number): boolean {
+    const scrollEl = target?.closest(".plato-explanation-scroll, .plato-context-drawer-body") as HTMLElement | null;
+    if (!scrollEl) return false;
+    const rect = scrollEl.getBoundingClientRect();
+    return scrollEl.scrollHeight > scrollEl.clientHeight && clientX >= rect.left + scrollEl.clientWidth;
+  }
+
+  private isPointOverText(clientX: number, clientY: number): boolean {
+    const doc = document as Document & {
+      caretRangeFromPoint?: (x: number, y: number) => Range | null;
+    };
+    if (typeof doc.caretRangeFromPoint !== "function") return false;
+    const range = doc.caretRangeFromPoint(clientX, clientY);
+    if (!range || range.startContainer.nodeType !== Node.TEXT_NODE) return false;
+    const node = range.startContainer;
+    const text = node.textContent ?? "";
+    if (!text.trim()) return false;
+
+    const hitsGlyph = (idx: number): boolean => {
+      if (idx < 0 || idx >= text.length) return false;
+      if (/\s/.test(text[idx])) return false;
+      const charRange = document.createRange();
+      charRange.setStart(node, idx);
+      charRange.setEnd(node, idx + 1);
+      for (const r of Array.from(charRange.getClientRects())) {
+        if (
+          clientX >= r.left - 3 &&
+          clientX <= r.right + 3 &&
+          clientY >= r.top - 2 &&
+          clientY <= r.bottom + 2
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const offset = range.startOffset;
+    return hitsGlyph(offset) || hitsGlyph(offset - 1);
   }
 
   getBoundingRect(): SelectionAnchorRect | null {
@@ -987,6 +1091,10 @@ export class ExplanationPopover {
   close(): void {
     this.clearSlowTimer();
     this.activeScrollEl = null;
+    this.dragPending = false;
+    this.dragActive = false;
+    this.suppressNextClick = false;
+    this.root.classList.remove("is-dragging", "is-resizing");
     this.resetChromeState(false);
     if (this.isLoading) {
       this.isLoading = false;
