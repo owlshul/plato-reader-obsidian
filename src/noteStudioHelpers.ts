@@ -34,6 +34,9 @@ const MERMAID_HEADER_RE =
 const MERMAID_LIGHT_INIT =
   "%%{init: {'theme': 'base', 'themeVariables': {'background': 'transparent', 'fontFamily': 'inherit', 'primaryColor': '#ebe3d6', 'primaryTextColor': '#3d3544', 'primaryBorderColor': '#c4b49f', 'lineColor': '#574c5c', 'textColor': '#3d3544', 'edgeLabelBackground': '#f4eee5'}}}%%";
 
+const MERMAID_MINDMAP_INIT =
+  "%%{init: {'theme': 'base', 'themeVariables': {'background': 'transparent', 'fontFamily': 'inherit', 'textColor': '#3d3544', 'primaryTextColor': '#3d3544', 'lineColor': '#6b5e70', 'cScale0': '#f4dcd6', 'cScale1': '#dde8f5', 'cScale2': '#dcebdd', 'cScale3': '#f3e6cb', 'cScale4': '#e7ddf2', 'cScale5': '#d8ecea', 'cScale6': '#f2e0eb', 'cScaleLabel0': '#3d3544', 'cScaleLabel1': '#3d3544', 'cScaleLabel2': '#3d3544', 'cScaleLabel3': '#3d3544', 'cScaleLabel4': '#3d3544', 'cScaleLabel5': '#3d3544', 'cScaleLabel6': '#3d3544'}}}%%";
+
 /**
  * Separates YAML frontmatter and masks fenced blocks + standalone image embeds
  * so auto-formatting never alters metadata, galleries, diagrams, or links.
@@ -369,25 +372,35 @@ export function sanitizeMermaidDiagram(rawOutput: string): SanitizedMermaidResul
     };
   }
 
-  // Normalize unquoted square/round/curly labels in flowcharts that contain parentheses or colons
-  const fixedLines = body.split(/\r?\n/).map((line) => {
+  const isMindmap = /^mindmap\b/i.test(headerLine);
+
+  // Normalize indentation, quote labels containing risky punctuation (parens, colons), and keep clean formatting
+  const fixedLines = body.split(/\r?\n/).map((rawLine) => {
+    const line = isMindmap ? rawLine.replace(/\t/g, "  ") : rawLine;
     const trim = line.trim();
-    if (!trim || trim.startsWith("%%") || /^(?:classDef|class|style|subgraph|end|linkStyle)\b/i.test(trim)) {
+    if (!trim || trim.startsWith("%%") || /^(?:classDef|class|style|subgraph|end|linkStyle|mindmap)\b/i.test(trim)) {
       return line;
     }
+    if (isMindmap && /^\s*root\s*\(\(/.test(line)) {
+      return line.replace(/^(\s*root)\(\((.+)\)\)\s*$/, (_m, pfx: string, inner: string) => {
+        const stripped = inner.trim().replace(/^"(.*)"$/, "$1").replace(/"/g, "'");
+        return `${pfx}(("${stripped}"))`;
+      });
+    }
     // Quote id[Label (info)] or id[A: B] if unquoted inside []
-    return line.replace(/(\b[A-Za-z0-9_]+)\[([^\]"\n]+)\]/g, (_m, id: string, inner: string) => {
-      if (/[():;<>]/.test(inner)) {
+    const quotedSquares = line.replace(/(\b[A-Za-z0-9_]+)\[([^\]"\n]+)\]/g, (_m, id: string, inner: string) => {
+      if (isMindmap || /[():;<>]/.test(inner)) {
         const cleanInner = inner.replace(/"/g, "'").trim();
         return `${id}["${cleanInner}"]`;
       }
       return `${id}[${inner}]`;
     });
+    return quotedSquares;
   });
 
   body = fixedLines.join("\n").trim();
   if (!checkLines[0]?.startsWith("%%{init")) {
-    body = `${MERMAID_LIGHT_INIT}\n${body}`;
+    body = `${isMindmap ? MERMAID_MINDMAP_INIT : MERMAID_LIGHT_INIT}\n${body}`;
   }
 
   return {

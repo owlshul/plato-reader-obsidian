@@ -1002,6 +1002,17 @@ export default class PlatoReaderPlugin extends Plugin {
       changed = true;
     }
 
+    if (!this.settings.migratedMindmapPromptDefault) {
+      if (
+        !this.settings.noteMermaidPrompt?.trim() ||
+        this.settings.noteMermaidPrompt.startsWith("Create ONE simple, vivid, exam-replicable, colorful Mermaid visual mind-map flowchart")
+      ) {
+        this.settings.noteMermaidPrompt = DEFAULT_MERMAID_MINDMAP_PROMPT;
+      }
+      this.settings.migratedMindmapPromptDefault = true;
+      changed = true;
+    }
+
     if (changed) {
       await this.saveData(this.settings);
     }
@@ -2010,7 +2021,7 @@ export default class PlatoReaderPlugin extends Plugin {
     const systemPrompt = (this.settings.noteMermaidPrompt ?? "").trim() || DEFAULT_MERMAID_MINDMAP_PROMPT;
     const res = await this.aiService.runDirectPrompt({
       systemPrompt,
-      userPrompt: `Note Title: ${file.basename}\n\nBuild one colorful, exam-replicable whole-note Mermaid Mind Map flowchart (not just headings, show key concepts, arguments, thinkers/cases & links) for these notes:\n\n"""\n${contentForPrompt}\n"""`,
+      userPrompt: `Note Title: ${file.basename}\n\nBuild one centered, detailed yet compact Mermaid mindmap (\`mindmap\` with \`root(("${file.basename}"))\`) capturing key concepts, arguments, thinkers/articles, and contrasts for these notes:\n\n"""\n${contentForPrompt}\n"""`,
       settings: this.settings,
       temperatureOverride: 0.25,
     });
@@ -2078,7 +2089,7 @@ export default class PlatoReaderPlugin extends Plugin {
         `Note: ${file.basename}`,
         `Topic: ${extracted.title}`,
         `Selected line/heading: ${captured.text.trim()}`,
-        `Create a focused, colorful, exam-replicable conceptual Mermaid flowchart specifically for this topic (show core mechanism, key thinkers/cases/articles, contrasts & takeaway):`,
+        `Create a centered, compact, detailed yet scannable Mermaid mindmap (\`mindmap\` with \`root(("${extracted.title}"))\`) specifically for this topic (3–4 branches, 2–3 sub-points each showing core mechanism, key thinkers/cases/articles, contrasts & takeaway):`,
         `"""\n${sourceBody}\n"""`,
       ].join("\n\n");
 

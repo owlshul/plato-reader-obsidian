@@ -224,18 +224,21 @@ Rules:
 3. Preserve exact URLs, wikilinks, tags, and code blocks verbatim.
 4. Return ONLY the formatted Markdown body with no intro commentary or closing notes.`;
 
-export const DEFAULT_MERMAID_MINDMAP_PROMPT = `Create ONE simple, vivid, exam-replicable, colorful Mermaid visual mind-map flowchart (\`flowchart TD\`) that helps a student immediately understand how the concepts, arguments, thinkers, articles/cases, causes, and contrasts connect — NOT a bland flat list of headings.
+export const DEFAULT_MERMAID_MINDMAP_PROMPT = `Create ONE clean, centered, detailed yet compact Mermaid \`mindmap\` that helps a student immediately grasp and revise how ideas, mechanisms, thinkers/articles, and contrasts fit together—NOT a dry heading list and NOT an overly long or tangled diagram.
 Rules:
-1. Output ONLY a single \`\`\`mermaid code block starting with \`flowchart TD\`.
-2. Keep each node label concise (3–7 words) and ALWAYS wrap node text in double quotes like A["Core Idea (Thinker)"] so punctuation never breaks syntax.
-3. Use 12–22 well-structured nodes showing real logical links and short labeled arrows (e.g. -->|"leads to"|, -.->|"critique"|, -->|"vs"|) so a student can memorize and redraw it in an exam answer.
-4. Color different conceptual pillars softly with dark ink using these \`classDef\` styles at the bottom:
-   classDef core fill:#f6e2de,stroke:#ad5d54,color:#3d3544,stroke-width:1.6px;
-   classDef pillar fill:#e2ecf7,stroke:#5d7fa3,color:#3d3544,stroke-width:1.3px;
-   classDef thinker fill:#e4f0e4,stroke:#5c8a68,color:#3d3544,stroke-width:1.3px;
-   classDef critique fill:#f5ebd4,stroke:#a68246,color:#3d3544,stroke-width:1.3px;
-   classDef synth fill:#ece4f4,stroke:#7c6396,color:#3d3544,stroke-width:1.3px;
-   Apply classes cleanly via \`class nodeA,nodeB pillar\`.`;
+1. Output ONLY a single fenced \`\`\`mermaid block starting with \`mindmap\`.
+2. Use a centered root node: \`  root(("Short Topic Title"))\` with strict 2-space indentation per level and unique node IDs (\`n1\`, \`n2\`, ...):
+   \`\`\`mermaid
+   mindmap
+     root(("Main Concept"))
+       n1["Pillar One"]
+         n2["Key argument or mechanism"]
+         n3["Thinker / Article · point"]
+   \`\`\`
+3. Keep it balanced and scannable so it stays centered (not ultra-tall or ultra-wide):
+   - Whole note: 4–6 main branches around root, 2–4 sub-points each (~18–28 nodes total).
+   - Single topic/heading: 3–4 main branches, 2–3 sub-points each (~10–16 nodes total).
+4. Always wrap labels in double quotes inside square brackets \`n1["..."]\` (3–7 crisp words max per node) so colons or parentheses never break syntax. Max depth 3 (root -> branch -> leaf, occasionally 1 short sub-leaf).`;
 
 export type SelectionPillActionType = "explain" | "images" | "ai-mode" | "flowchart" | "custom_prompt";
 
@@ -333,6 +336,7 @@ export interface PlatoReaderSettings {
   noteAutoformatPrompt: string;
   noteMermaidPrompt: string;
   migratedFlowchartPill?: boolean;
+  migratedMindmapPromptDefault?: boolean;
   visualEnableWikipedia: boolean;
   visualEnableWikimedia: boolean;
   visualEnableDuckDuckGo: boolean;

@@ -751,6 +751,14 @@ test("note studio helpers preserve blocks/frontmatter, enforce retention, and in
   assert.ok(diagram.code.includes('A["Justice (Soul & Polis)"]'));
   assert.ok(diagram.code.includes("%%{init:"));
 
+  const centeredMindmap = sanitizeMermaidDiagram(
+    "```mermaid\nmindmap\n  root((Politics and Theory))\n    n1[What is Politics (Power)]\n      n2[Lasswell: Who gets what]\n```",
+  );
+  assert.equal(centeredMindmap.valid, true);
+  assert.ok(centeredMindmap.code.includes('root(("Politics and Theory"))'));
+  assert.ok(centeredMindmap.code.includes('n1["What is Politics (Power)"]'));
+  assert.ok(centeredMindmap.code.includes("cScale0"));
+
   const atTop = insertMermaidAtTopOfNote(raw, diagram.fencedMarkdown);
   assert.ok(atTop.indexOf("```mermaid") > atTop.indexOf("tags: [psir, plato]"));
   assert.ok(atTop.indexOf("```mermaid") < atTop.indexOf("Plato's theory of Forms"));
