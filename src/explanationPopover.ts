@@ -41,6 +41,8 @@ export class ExplanationPopover {
   private currentExplanationMarkdown = "";
   private currentNoteContext = "";
   private currentSourcePath = "";
+  private slowLoadingTimer: number | null = null;
+  private activeScrollEl: HTMLElement | null = null;
 
   // Drag & resize state (mouse + touch)
   private dragActive = false;
@@ -122,6 +124,23 @@ export class ExplanationPopover {
 
     this.bodyEl = document.createElement("div");
     this.bodyEl.className = "plato-popover-body";
+
+    this.root.addEventListener("mousemove", (e: MouseEvent) => {
+      if (!this.isOpen || !this.activeScrollEl) return;
+      const r = this.root.getBoundingClientRect();
+      const nearTop = e.clientY - r.top <= 34;
+      const nearBottom = r.bottom - e.clientY <= 44;
+      if (nearTop || nearBottom) {
+        this.root.classList.remove("is-chrome-hidden");
+      }
+    });
+
+    this.root.addEventListener("mouseleave", () => {
+      if (!this.isOpen || !this.activeScrollEl) return;
+      if (this.activeScrollEl.scrollTop > 14 && !this.root.querySelector(".plato-doubt-bar:focus-within")) {
+        this.root.classList.add("is-chrome-hidden");
+      }
+    });
 
     // Touch + mouse resize grip in bottom-right corner
     this.resizeHandleEl = document.createElement("div");
@@ -385,6 +404,13 @@ export class ExplanationPopover {
     }
   }
 
+  private clearSlowTimer(): void {
+    if (this.slowLoadingTimer !== null) {
+      window.clearTimeout(this.slowLoadingTimer);
+      this.slowLoadingTimer = null;
+    }
+  }
+
   showLoading(params: {
     selection: string;
     noteTitle: string;
@@ -392,6 +418,9 @@ export class ExplanationPopover {
     status?: string;
     anchor?: SelectionAnchorRect;
   }): void {
+    this.clearSlowTimer();
+    this.activeScrollEl = null;
+    this.root.classList.remove("is-chrome-hidden");
     this.isLoading = true;
     this.updateHeader(params.noteTitle, params.sectionDisplay);
     this.bodyEl.empty();
@@ -417,15 +446,19 @@ export class ExplanationPopover {
 
     const choices = this.callbacks.getModelChoices();
     if (choices.length > 1) {
-      const nextBtn = actionRow.createEl("button", {
-        cls: "plato-action-btn",
-        text: "Next Model ↻",
-        attr: { type: "button", title: "Stop & switch to the next configured AI model" },
-      });
-      nextBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.callbacks.onNextModel();
-      });
+      this.slowLoadingTimer = window.setTimeout(() => {
+        this.slowLoadingTimer = null;
+        if (!this.isLoading || !actionRow.isConnected) return;
+        const nextBtn = actionRow.createEl("button", {
+          cls: "plato-action-btn",
+          text: "Next Model",
+          attr: { type: "button", title: "Taking too long — switch to the next AI model" },
+        });
+        nextBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.callbacks.onNextModel();
+        });
+      }, 3000);
     }
 
     this.openAndPosition(params.anchor);
@@ -448,7 +481,9 @@ export class ExplanationPopover {
     noteContext: string | null;
     explanationMarkdown: string;
   }): Promise<void> {
+    this.clearSlowTimer();
     this.isLoading = false;
+    this.root.classList.remove("is-chrome-hidden");
     this.currentExplanationMarkdown = params.explanationMarkdown;
     this.currentNoteContext = params.noteContext ?? "";
     this.currentSourcePath = params.sourcePath;
@@ -457,13 +492,16 @@ export class ExplanationPopover {
     this.resetRenderComponent();
     this.bodyEl.empty();
 
-    const quoteBox = this.bodyEl.createDiv({
+    const scrollArea = this.bodyEl.createDiv({ cls: "plato-explanation-scroll" });
+    this.activeScrollEl = scrollArea;
+
+    const quoteBox = scrollArea.createDiv({
       cls: "plato-quote-box is-clickable",
       attr: { title: "Tap quote to inspect note context sent to AI" },
     });
     quoteBox.setText(`“${params.selection}”`);
 
-    const drawer = this.bodyEl.createDiv({ cls: "plato-context-drawer" });
+    const drawer = scrollArea.createDiv({ cls: "plato-context-drawer" });
     drawer.style.display = "none";
 
     const drawerHeader = drawer.createDiv({ cls: "plato-context-drawer-header" });
@@ -490,7 +528,7 @@ export class ExplanationPopover {
       copyCtxBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         void this.copyText(this.currentNoteContext);
-        copyCtxBtn.setText("✓ Copied");
+        copyCtxBtn.setText("Copied");
         window.setTimeout(() => copyCtxBtn.setText("Copy Text"), 1200);
       });
     }
@@ -505,7 +543,6 @@ export class ExplanationPopover {
       drawer.style.display = drawer.style.display === "none" ? "block" : "none";
     });
 
-    const scrollArea = this.bodyEl.createDiv({ cls: "plato-explanation-scroll" });
     const explanationHost = scrollArea.createDiv({ cls: "plato-markdown-body" });
     await this.renderMarkdownInto(explanationHost, params.explanationMarkdown);
 
@@ -626,6 +663,15 @@ export class ExplanationPopover {
     };
 
     if (Platform.isMobile) {
+      const simplerBtn = btnGroup.createEl("button", {
+        cls: "plato-action-btn",
+        text: "Simpler",
+        attr: { type: "button" },
+      });
+      simplerBtn.addEventListener("click", () => {
+        this.callbacks.onRequestSimpler();
+      });
+
       const followUpBtn = btnGroup.createEl("button", {
         cls: "plato-action-btn",
         text: "Follow-up",
@@ -684,18 +730,6 @@ export class ExplanationPopover {
         await runAddToNote(itemEl, () => closeMenu());
       });
 
-      addMenuItem("sparkles", "Simpler", () => {
-        closeMenu();
-        this.callbacks.onRequestSimpler();
-      });
-
-      if (this.callbacks.getModelChoices().length > 1) {
-        addMenuItem("refresh-cw", "Next Model", () => {
-          closeMenu();
-          this.callbacks.onNextModel();
-        });
-      }
-
       moreBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         const isShowing = moreMenu.style.display !== "none";
@@ -714,6 +748,22 @@ export class ExplanationPopover {
         }
       });
     } else {
+      const simplerBtn = btnGroup.createEl("button", {
+        cls: "plato-action-btn",
+        text: "Simpler",
+        attr: { type: "button" },
+      });
+      simplerBtn.addEventListener("click", () => {
+        this.callbacks.onRequestSimpler();
+      });
+
+      const followUpBtn = btnGroup.createEl("button", {
+        cls: "plato-action-btn",
+        text: "Follow-up",
+        attr: { type: "button" },
+      });
+      followUpBtn.addEventListener("click", toggleDoubtBar);
+
       const copyBtn = btnGroup.createEl("button", {
         cls: "plato-action-btn",
         text: "Copy",
@@ -745,36 +795,31 @@ export class ExplanationPopover {
           }, 1600);
         });
       });
-
-      const simplerBtn = btnGroup.createEl("button", {
-        cls: "plato-action-btn",
-        text: "Simpler",
-        attr: { type: "button" },
-      });
-      simplerBtn.addEventListener("click", () => {
-        this.callbacks.onRequestSimpler();
-      });
-
-      const followUpBtn = btnGroup.createEl("button", {
-        cls: "plato-action-btn",
-        text: "Follow-up",
-        attr: { type: "button" },
-      });
-      followUpBtn.addEventListener("click", toggleDoubtBar);
-
-      if (this.callbacks.getModelChoices().length > 1) {
-        const nextModelBtn = btnGroup.createEl("button", {
-          cls: "plato-action-btn",
-          text: "Next Model",
-          attr: { type: "button", title: "Re-run using next configured model" },
-        });
-        nextModelBtn.addEventListener("click", () => {
-          this.callbacks.onNextModel();
-        });
-      }
-
-      bottomBar.createDiv({ cls: "plato-hint-text", text: "Esc to close" });
     }
+
+    // Responsively auto-hide header & bottom bar when scrolling down; reveal on scroll up
+    let lastScrollTop = 0;
+    scrollArea.addEventListener(
+      "scroll",
+      () => {
+        const st = scrollArea.scrollTop;
+        const delta = st - lastScrollTop;
+        lastScrollTop = st;
+        if (st <= 4) {
+          this.root.classList.remove("is-chrome-hidden");
+          return;
+        }
+        if (delta > 6 && st > 14 && document.activeElement !== doubtInput) {
+          this.root.classList.add("is-chrome-hidden");
+          if (!doubtInput.value.trim()) {
+            doubtBar.style.display = "none";
+          }
+        } else if (delta < -6) {
+          this.root.classList.remove("is-chrome-hidden");
+        }
+      },
+      { passive: true },
+    );
 
     this.isOpen = true;
     this.root.classList.add("is-open");
@@ -782,6 +827,9 @@ export class ExplanationPopover {
   }
 
   showQuickAsk(params: { modelDisplay: string; noteTitle?: string; initialText?: string }): void {
+    this.clearSlowTimer();
+    this.activeScrollEl = null;
+    this.root.classList.remove("is-chrome-hidden");
     this.updateHeader("Quick Ask", params.noteTitle ? `${params.noteTitle}` : params.modelDisplay);
     this.bodyEl.empty();
 
@@ -848,6 +896,9 @@ export class ExplanationPopover {
   }
 
   showError(params: { selection: string; errorMessage: string }): void {
+    this.clearSlowTimer();
+    this.activeScrollEl = null;
+    this.root.classList.remove("is-chrome-hidden");
     this.isLoading = false;
     this.bodyEl.empty();
 
@@ -898,6 +949,9 @@ export class ExplanationPopover {
   }
 
   close(): void {
+    this.clearSlowTimer();
+    this.activeScrollEl = null;
+    this.root.classList.remove("is-chrome-hidden");
     if (this.isLoading) {
       this.isLoading = false;
       this.callbacks.onStopRequest();
@@ -922,6 +976,7 @@ export class ExplanationPopover {
   }
 
   destroy(): void {
+    this.clearSlowTimer();
     this.renderComponent.unload();
     document.removeEventListener("mousemove", this.onDocMouseMove);
     document.removeEventListener("mouseup", this.onDocMouseUp);
