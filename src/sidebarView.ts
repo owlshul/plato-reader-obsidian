@@ -273,7 +273,7 @@ function resolveImgHdInfo(img) {
 const WEBVIEW_CAROUSEL_EXTRACTOR_SOURCE = `
 function isVisualHeadingEl(el) {
   if (!el || el.nodeType !== 1) return false;
-  if (el.closest("a, button, table, ul[role='list']")) return false;
+  if (el.closest('a, button, table, [role="list"], [role="listitem"], figure, [role="dialog"], [aria-modal="true"]')) return false;
   if (/^H[1-6]$/.test(el.tagName) || el.getAttribute("role") === "heading") return true;
   if (!/^(DIV|P|SPAN)$/.test(el.tagName)) return false;
   const txt = (el.innerText || "").replace(/\\s+/g, " ").trim();
@@ -301,7 +301,8 @@ function extractCarouselSectionsFromRoot(root) {
   const allImgs = Array.from(root.querySelectorAll("img")).filter((img) => {
     const r = img.getBoundingClientRect();
     const src = img.currentSrc || img.src || "";
-    if (r.width < 60 || r.height < 50) return false;
+    const inCard = Boolean(img.closest('[role="list"], [role="listitem"], figure'));
+    if (r.width < (inCard ? 40 : 60) || r.height < (inCard ? 40 : 50)) return false;
     if (/favicon|gstatic\\.com\\/images\\/branding|avatar/i.test(src)) return false;
     return Boolean(src);
   });
@@ -371,10 +372,12 @@ function extractCarouselSectionsFromRoot(root) {
 
     const seenImgKeys = new Set();
     const resolvedImgs = [];
-    for (const img of imgs) {
+    for (let idx = 0; idx < imgs.length; idx++) {
+      const img = imgs[idx];
       const info = resolveImgHdInfo(img);
       const tbn = extractTbnToken(info.thumbUrl || info.imageUrl, img);
-      const key = (tbn || info.imageUrl || info.thumbUrl || "").slice(0, 120);
+      let key = (tbn || info.imageUrl || info.thumbUrl || "").slice(0, 120);
+      if (key.startsWith("data:")) key = "data::" + idx;
       if (!key || seenImgKeys.has(key)) continue;
       seenImgKeys.add(key);
       resolvedImgs.push({ ...info, tbn, _imgEl: img });
@@ -387,6 +390,7 @@ function extractCarouselSectionsFromRoot(root) {
       summary,
       expectedCount: Math.max(resolvedImgs.length, cardCount),
       images: resolvedImgs,
+      _groupEls: [groupEl],
     });
   }
 
@@ -400,6 +404,7 @@ function extractCarouselSectionsFromRoot(root) {
         if (!existing.has(k)) prev.images.push(im);
       }
       prev.expectedCount = Math.max(prev.expectedCount || 0, prev.images.length);
+      if (sec._groupEls) prev._groupEls = [...(prev._groupEls || []), ...sec._groupEls];
       if (!prev.summary && sec.summary) prev.summary = sec.summary;
     } else {
       merged.push(sec);
@@ -409,9 +414,32 @@ function extractCarouselSectionsFromRoot(root) {
 }
 
 async function extractCarouselSectionsWithProbe(root) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  if (root) {
+    const scrollers = Array.from(root.querySelectorAll('[role="list"], [style*="overflow"]')).filter((el) => {
+      return el.scrollWidth > el.clientWidth + 40;
+    });
+    if (scrollers.length > 0) {
+      const saved = scrollers.map((el) => [el, el.scrollLeft]);
+      for (const el of scrollers) {
+        el.scrollLeft = Math.floor(el.scrollWidth * 0.5);
+      }
+      await sleep(70);
+      for (const el of scrollers) {
+        el.scrollLeft = el.scrollWidth;
+      }
+      await sleep(90);
+      for (const [el, prevLeft] of saved) {
+        el.scrollLeft = prevLeft;
+      }
+      await sleep(40);
+    }
+  }
+
   const sections = extractCarouselSectionsFromRoot(root);
   if (!sections.length) return [];
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const carouselGroupEls = sections.flatMap((s) => s._groupEls || []);
+  const isInCarouselGroup = (el) => !!(el && carouselGroupEls.some((g) => g === el || g.contains(el)));
   const viewerSel = '[role="dialog"], [aria-modal="true"], [jsname="CGzTbd"], #Sva75c, #islsp';
 
   const isElemVisible = (el) => {
@@ -427,17 +455,22 @@ async function extractCarouselSectionsWithProbe(root) {
     for (let i = candidates.length - 1; i >= 0; i--) {
       const el = candidates[i];
       if (!isElemVisible(el)) continue;
-      if (root && root.contains(el)) continue;
+      if (root && (el === root || el.contains(root))) continue;
+      if (isInCarouselGroup(el) || carouselGroupEls.some((g) => el.contains(g))) continue;
       const r = el.getBoundingClientRect();
       if (r.width >= 140 && r.height >= 120) return el;
     }
     if (beforeImgEls) {
       const imgs = Array.from(document.querySelectorAll("img"));
       for (const im of imgs) {
-        if (beforeImgEls.has(im) || !isElemVisible(im)) continue;
+        if (beforeImgEls.has(im) || !isElemVisible(im) || isInCarouselGroup(im)) continue;
         const r = im.getBoundingClientRect();
         if (r.width >= 180 && r.height >= 140) {
-          return im.closest('[role="dialog"], [aria-modal="true"], [role="region"], article, section') || im.parentElement?.parentElement || document.body;
+          const holder = im.closest('[role="dialog"], [aria-modal="true"], [role="region"], article, section');
+          if (holder && holder !== root && !holder.contains(root) && !carouselGroupEls.some((g) => holder.contains(g))) {
+            return holder;
+          }
+          return im.parentElement?.parentElement || document.body;
         }
       }
     }
@@ -562,9 +595,11 @@ async function extractCarouselSectionsWithProbe(root) {
       for (const b of btns) {
         if (!isElemVisible(b)) continue;
         if (b.disabled || b.getAttribute("aria-disabled") === "true") continue;
+        if (isInCarouselGroup(b) || b.closest('[role="list"]')) continue;
         if (si === 1 && root && root.contains(b)) {
-          const cs = window.getComputedStyle(b);
-          if (cs.position !== "fixed") continue;
+          const inViewer = Boolean(b.closest(viewerSel));
+          const adjacentList = Boolean(b.parentElement && Array.from(b.parentElement.children).some((ch) => ch !== b && (ch.getAttribute("role") === "list" || ch.querySelector('[role="list"]'))));
+          if (!inViewer && adjacentList) continue;
         }
         const label = ((b.getAttribute("aria-label") || "") + " " + (b.getAttribute("title") || "")).toLowerCase();
         if (/prev|previous|back|close/.test(label)) continue;
@@ -574,7 +609,7 @@ async function extractCarouselSectionsWithProbe(root) {
     return null;
   };
 
-  const closeViewer = async () => {
+  const closeViewer = async (activePanel) => {
     const closeSel = [
       '[role="dialog"] button[aria-label*="Close" i]',
       '[role="dialog"] button[aria-label*="Back" i]',
@@ -586,7 +621,10 @@ async function extractCarouselSectionsWithProbe(root) {
     for (let attempt = 0; attempt < 3; attempt++) {
       const closeBtns = Array.from(document.querySelectorAll(closeSel));
       for (const cb of closeBtns) {
-        if (root && root.contains(cb)) continue;
+        if (isInCarouselGroup(cb)) continue;
+        if (root && root.contains(cb) && !cb.closest(viewerSel) && !(activePanel && activePanel !== document.body && activePanel.contains(cb))) {
+          continue;
+        }
         if (isElemVisible(cb) && typeof cb.click === "function") cb.click();
       }
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
@@ -608,6 +646,46 @@ async function extractCarouselSectionsWithProbe(root) {
     document.dispatchEvent(new KeyboardEvent("keydown", ev));
   };
 
+  const openCardInViewer = async (imgEl, prevUrl) => {
+    if (!imgEl || !imgEl.isConnected) return null;
+    const interactiveParent = imgEl.closest('[jsaction], [role="button"], a[href*="/imgres"], a[href*="#imgrc"], button, [tabindex]');
+    const plainAnchor = imgEl.closest("a[href]");
+    if (plainAnchor && !interactiveParent && /^https?:/i.test(plainAnchor.href || "") && !/google\\./i.test(plainAnchor.href || "")) {
+      return null;
+    }
+    const clickTarget = interactiveParent || imgEl;
+    if (!clickTarget || typeof clickTarget.click !== "function") return null;
+
+    await closeViewer(null);
+    const beforeImgEls = new Set(Array.from(document.querySelectorAll("img")));
+    const beforeSrcs = new Set(
+      Array.from(beforeImgEls)
+        .map((i) => i.currentSrc || i.src || "")
+        .filter((u) => /^https?:/i.test(u))
+    );
+
+    if (typeof clickTarget.scrollIntoView === "function") {
+      clickTarget.scrollIntoView({ block: "center", inline: "center" });
+      await sleep(55);
+    }
+    clickTarget.click();
+
+    let panel = null;
+    let firstSlide = null;
+    for (let tick = 0; tick < 10; tick++) {
+      await sleep(75);
+      panel = findViewerPanel(beforeImgEls);
+      if (!panel) continue;
+      firstSlide = inspectViewerSlide(panel, beforeSrcs, prevUrl);
+      if (firstSlide.isHd) break;
+    }
+    if (!panel) {
+      await closeViewer(null);
+      return null;
+    }
+    return { panel, firstSlide: firstSlide || inspectViewerSlide(panel, beforeSrcs, prevUrl), beforeImgEls, beforeSrcs };
+  };
+
   let prevSectionLastViewerUrl = "";
 
   for (let sIdx = 0; sIdx < sections.length; sIdx++) {
@@ -615,135 +693,141 @@ async function extractCarouselSectionsWithProbe(root) {
     const nextSec = sIdx + 1 < sections.length ? sections[sIdx + 1] : null;
     const nextSecUrls = new Set();
     const nextSecTbns = new Set();
-    const nextSecSources = new Set();
-    const nextSecTitles = new Set();
     if (nextSec) {
       for (const ni of nextSec.images) {
         if (ni.imageUrl) nextSecUrls.add(normKey(ni.imageUrl));
         if (ni.thumbUrl) nextSecUrls.add(normKey(ni.thumbUrl));
         if (ni.tbn) nextSecTbns.add(ni.tbn);
-        if (ni.sourcePageUrl) nextSecSources.add(normKey(ni.sourcePageUrl));
-        if (ni.title && ni.title.length >= 6) nextSecTitles.add(ni.title.toLowerCase());
       }
     }
 
-    let clickTarget = null;
-    for (const item of sec.images) {
-      const imgEl = item._imgEl;
-      if (!imgEl || !imgEl.isConnected) continue;
-      const interactiveParent = imgEl.closest('[jsaction], [role="button"], a[href*="/imgres"], a[href*="#imgrc"], button, [tabindex]');
-      const plainAnchor = imgEl.closest("a[href]");
-      if (plainAnchor && !interactiveParent && /^https?:/i.test(plainAnchor.href || "") && !/google\\./i.test(plainAnchor.href || "")) {
-        continue;
-      }
-      const candidate = interactiveParent || imgEl;
-      if (candidate && typeof candidate.click === "function") {
-        clickTarget = candidate;
-        break;
-      }
-    }
-    if (!clickTarget) continue;
+    const walked = [];
+    const seenKeys = new Set();
+    const walkedTbns = new Set();
+    const clickedCardIndices = new Set();
 
     try {
-      await closeViewer();
-      const beforeImgEls = new Set(Array.from(document.querySelectorAll("img")));
-      const beforeSrcs = new Set(
-        Array.from(beforeImgEls)
-          .map((i) => i.currentSrc || i.src || "")
-          .filter((u) => /^https?:/i.test(u))
-      );
-
-      if (typeof clickTarget.scrollIntoView === "function") {
-        clickTarget.scrollIntoView({ block: "center", inline: "nearest" });
-        await sleep(55);
-      }
-      clickTarget.click();
-
-      let panel = null;
-      let firstSlide = null;
-      for (let tick = 0; tick < 10; tick++) {
-        await sleep(75);
-        panel = findViewerPanel(beforeImgEls);
-        if (!panel) continue;
-        firstSlide = inspectViewerSlide(panel, beforeSrcs, prevSectionLastViewerUrl);
-        if (firstSlide.isHd) break;
-      }
-
-      if (!panel) {
-        await closeViewer();
-        continue;
-      }
-
-      const walked = [];
-      const seenKeys = new Set();
-      let lastSig = "";
-      const sectionCap = Math.min(8, Math.max(sec.expectedCount || sec.images.length, sec.images.length, 2));
-
-      for (let step = 0; step < sectionCap; step++) {
-        let curSlide = null;
-        if (step === 0) {
-          curSlide = firstSlide || inspectViewerSlide(panel, beforeSrcs, prevSectionLastViewerUrl);
-        } else {
-          const curPanel = findViewerPanel(beforeImgEls);
-          if (!curPanel) break;
-          const nextBtn = findNextButton(curPanel);
-          if (nextBtn) {
-            nextBtn.click();
-          } else {
-            triggerArrowRight(curPanel);
-          }
-
-          let transitioned = false;
-          for (let tick = 0; tick < 11; tick++) {
-            await sleep(75);
-            const activePanel = findViewerPanel(beforeImgEls);
-            if (!activePanel) break;
-            const probe = inspectViewerSlide(activePanel, beforeSrcs, "");
-            if ((probe.imageUrl || probe.previewUrl) && probe.sig !== lastSig) {
-              transitioned = true;
-              curSlide = probe;
-              if (probe.isHd) break;
-            }
-          }
-          if (!transitioned || !curSlide) break;
-        }
-
-        const key = normKey(curSlide.tbn || curSlide.imageUrl || curSlide.previewUrl);
-        if (step >= 1 && key && seenKeys.has(key)) break;
-
-        if (nextSec && step >= 1) {
-          const hitNextUrl = (curSlide.imageUrl && nextSecUrls.has(normKey(curSlide.imageUrl)))
-            || (curSlide.thumbUrl && nextSecUrls.has(normKey(curSlide.thumbUrl)));
-          const hitNextTbn = curSlide.tbn && nextSecTbns.has(curSlide.tbn);
-          const hitNextSource = curSlide.sourcePageUrl && nextSecSources.has(normKey(curSlide.sourcePageUrl));
-          const hitNextTitle = curSlide.title && nextSecTitles.has(curSlide.title.toLowerCase());
-          if (hitNextUrl || hitNextTbn || hitNextSource || hitNextTitle) break;
-        }
-
-        if (curSlide.imageUrl || curSlide.thumbUrl) {
-          const fallbackOrig = sec.images[step];
-          const finalUrl = !isBadOrCroppedUrl(curSlide.imageUrl)
-            ? curSlide.imageUrl
-            : (fallbackOrig && !isBadOrCroppedUrl(fallbackOrig.imageUrl) ? fallbackOrig.imageUrl : curSlide.imageUrl);
-          const finalThumb = curSlide.thumbUrl || (fallbackOrig ? fallbackOrig.thumbUrl : "") || finalUrl;
-          const finalSource = curSlide.sourcePageUrl || (fallbackOrig ? fallbackOrig.sourcePageUrl : "") || "";
-          const finalTitle = curSlide.title || (fallbackOrig ? fallbackOrig.title : "") || sec.sectionTitle;
-
-          if (key) seenKeys.add(key);
-          prevSectionLastViewerUrl = curSlide.previewUrl || finalUrl || prevSectionLastViewerUrl;
-          walked.push({
-            imageUrl: finalUrl,
-            thumbUrl: finalThumb,
-            sourcePageUrl: finalSource,
-            title: finalTitle,
-          });
-          lastSig = curSlide.sig;
-        } else {
+      let opened = null;
+      let firstCardIdx = -1;
+      for (let ci = 0; ci < sec.images.length; ci++) {
+        clickedCardIndices.add(ci);
+        opened = await openCardInViewer(sec.images[ci]._imgEl, prevSectionLastViewerUrl);
+        if (opened) {
+          firstCardIdx = ci;
           break;
         }
       }
 
-      await closeViewer();
+      if (opened) {
+        let lastSig = "";
+        let activeViewerPanel = opened.panel;
+        const sectionCap = Math.min(12, Math.max((sec.expectedCount || sec.images.length) + 2, sec.images.length + 2, 10));
+        const minStepForNextSec = sec.images.length <= 1 ? 1 : sec.images.length;
+
+        for (let step = 0; step < sectionCap; step++) {
+          let curSlide = null;
+          if (step === 0) {
+            curSlide = opened.firstSlide;
+          } else {
+            const curPanel = findViewerPanel(opened.beforeImgEls) || activeViewerPanel;
+            if (!curPanel) break;
+            activeViewerPanel = curPanel;
+            const nextBtn = findNextButton(curPanel);
+            if (nextBtn) {
+              nextBtn.click();
+            } else {
+              triggerArrowRight(curPanel);
+            }
+
+            let transitioned = false;
+            for (let tick = 0; tick < 11; tick++) {
+              await sleep(75);
+              const activePanel = findViewerPanel(opened.beforeImgEls) || activeViewerPanel;
+              if (!activePanel) break;
+              const probe = inspectViewerSlide(activePanel, opened.beforeSrcs, "");
+              if ((probe.imageUrl || probe.previewUrl) && probe.sig !== lastSig) {
+                transitioned = true;
+                curSlide = probe;
+                if (probe.isHd) break;
+              }
+            }
+            if (!transitioned || !curSlide) break;
+          }
+
+          const key = normKey(curSlide.tbn || curSlide.imageUrl || curSlide.previewUrl);
+          if (step >= 1 && key && seenKeys.has(key)) break;
+
+          if (nextSec && step >= minStepForNextSec) {
+            const hitNextUrl = (curSlide.imageUrl && nextSecUrls.has(normKey(curSlide.imageUrl)))
+              || (curSlide.thumbUrl && nextSecUrls.has(normKey(curSlide.thumbUrl)));
+            const hitNextTbn = curSlide.tbn && nextSecTbns.has(curSlide.tbn);
+            if (hitNextUrl || hitNextTbn) break;
+          }
+
+          if (curSlide.imageUrl || curSlide.thumbUrl) {
+            const fallbackOrig = sec.images[step];
+            const finalUrl = !isBadOrCroppedUrl(curSlide.imageUrl)
+              ? curSlide.imageUrl
+              : (fallbackOrig && !isBadOrCroppedUrl(fallbackOrig.imageUrl) ? fallbackOrig.imageUrl : curSlide.imageUrl);
+            const finalThumb = curSlide.thumbUrl || (fallbackOrig ? fallbackOrig.thumbUrl : "") || finalUrl;
+            const finalSource = curSlide.sourcePageUrl || (fallbackOrig ? fallbackOrig.sourcePageUrl : "") || "";
+            const finalTitle = curSlide.title || (fallbackOrig ? fallbackOrig.title : "") || sec.sectionTitle;
+
+            if (key) seenKeys.add(key);
+            if (normKey(finalUrl)) seenKeys.add(normKey(finalUrl));
+            if (curSlide.tbn) walkedTbns.add(curSlide.tbn);
+            prevSectionLastViewerUrl = curSlide.previewUrl || finalUrl || prevSectionLastViewerUrl;
+            walked.push({
+              imageUrl: finalUrl,
+              thumbUrl: finalThumb,
+              sourcePageUrl: finalSource,
+              title: finalTitle,
+            });
+            lastSig = curSlide.sig;
+          } else {
+            break;
+          }
+        }
+
+        await closeViewer(activeViewerPanel);
+      }
+
+      if (walked.length < sec.images.length) {
+        for (let ci = 0; ci < sec.images.length; ci++) {
+          if (walked.length >= 12) break;
+          if (clickedCardIndices.has(ci)) continue;
+          const orig = sec.images[ci];
+          const origKey = normKey(orig.tbn || orig.imageUrl || orig.thumbUrl);
+          if ((orig.tbn && walkedTbns.has(orig.tbn)) || (origKey && seenKeys.has(origKey))) continue;
+          clickedCardIndices.add(ci);
+          const single = await openCardInViewer(orig._imgEl, prevSectionLastViewerUrl);
+          if (single && single.firstSlide && (single.firstSlide.imageUrl || single.firstSlide.thumbUrl)) {
+            const sl = single.firstSlide;
+            const sKey = normKey(sl.tbn || sl.imageUrl || sl.previewUrl);
+            const urlKey = normKey(sl.imageUrl);
+            if ((!sKey || !seenKeys.has(sKey)) && (!urlKey || !seenKeys.has(urlKey))) {
+              const finalUrl = !isBadOrCroppedUrl(sl.imageUrl)
+                ? sl.imageUrl
+                : (!isBadOrCroppedUrl(orig.imageUrl) ? orig.imageUrl : sl.imageUrl);
+              const finalThumb = sl.thumbUrl || orig.thumbUrl || finalUrl;
+              const finalSource = sl.sourcePageUrl || orig.sourcePageUrl || "";
+              const finalTitle = sl.title || orig.title || sec.sectionTitle;
+              if (sKey) seenKeys.add(sKey);
+              if (normKey(finalUrl)) seenKeys.add(normKey(finalUrl));
+              if (sl.tbn) walkedTbns.add(sl.tbn);
+              if (orig.tbn) walkedTbns.add(orig.tbn);
+              prevSectionLastViewerUrl = sl.previewUrl || finalUrl || prevSectionLastViewerUrl;
+              walked.push({
+                imageUrl: finalUrl,
+                thumbUrl: finalThumb,
+                sourcePageUrl: finalSource,
+                title: finalTitle,
+              });
+            }
+          }
+          await closeViewer(single ? single.panel : null);
+        }
+      }
 
       if (walked.length > 0) {
         const mergedImgs = [...walked];
