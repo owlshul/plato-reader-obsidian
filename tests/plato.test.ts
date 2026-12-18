@@ -320,6 +320,34 @@ test("visual integration helpers clean AI Mode text, toggle tags, and place call
   const second = toggleQueryFragment(first.next, "diagram");
   assert.equal(second.next, "Basic Structure Doctrine");
 
+  // Heading match accuracy & exclusion across sections
+  const multiHeadingNote = [
+    "### 1. The Starting Point",
+    "Intro line.",
+    "",
+    "#### Step 1: Sense Experience",
+    "Impressions and ideas.",
+    "",
+    "#### Step 2: Cause and Effect",
+    "Problem of induction.",
+  ].join("\n");
+  const used = new Set<string>();
+  const humeMatch1 = matchNoteHeadingForSection(
+    "Step 1: Impressions & Ideas",
+    "Sense experience",
+    multiHeadingNote,
+    used,
+  );
+  assert.equal(humeMatch1.anchorHeading, "Step 1: Sense Experience");
+  if (humeMatch1.anchorHeading) used.add(humeMatch1.anchorHeading);
+  const humeMatch2 = matchNoteHeadingForSection(
+    "Step 2: Cause and Effect",
+    "Induction",
+    multiHeadingNote,
+    used,
+  );
+  assert.equal(humeMatch2.anchorHeading, "Step 2: Cause and Effect");
+
   assert.equal(cleanSelectionQuery("## ==**Justice**== as fairness", "diagram"), "Justice as fairness diagram");
   assert.deepEqual(extractJsonArray("```json\n[{\"concept\":\"Polis\"}]\n```"), [{ concept: "Polis" }]);
 

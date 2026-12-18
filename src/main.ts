@@ -2447,12 +2447,19 @@ export default class PlatoReaderPlugin extends Plugin {
     }
 
     const noteContent = await this.app.vault.read(file);
+    const usedHeadings = new Set<string>();
     const plannedItems: PlannedVisualItem[] = sections
       .map((sec, idx) => {
         const cleanTitle = sec.sectionTitle
           .replace(/^(?:\d+[.)]\s*)?(?:Part\s+[IVX]+:\s*)?/i, "")
           .trim() || sec.sectionTitle;
-        const anchor = matchNoteHeadingForSection(sec.sectionTitle, sec.summary, noteContent);
+        const anchor = matchNoteHeadingForSection(
+          sec.sectionTitle,
+          sec.summary,
+          noteContent,
+          usedHeadings,
+        );
+        if (anchor.anchorHeading) usedHeadings.add(anchor.anchorHeading);
         const candidates: ImageCandidate[] = sec.images.map((img, ii) => ({
           url: img.url,
           thumbnailUrl: img.thumbUrl || img.url,

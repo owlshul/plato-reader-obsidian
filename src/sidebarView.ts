@@ -115,23 +115,35 @@ function resolveFromScriptsByTbnid(token) {
   return "";
 }
 
+function extractTbnToken(u, img) {
+  if (img && img.closest) {
+    const docEl = img.closest("[data-docid], [data-tbnid]");
+    const attrId = docEl && (docEl.getAttribute("data-docid") || docEl.getAttribute("data-tbnid"));
+    if (attrId) return attrId;
+  }
+  const m = (u || "").match(/tbn:(ANd9Gc[A-Za-z0-9_-]+)/);
+  return m ? m[1] : "";
+}
+
 function resolveFromScriptsByTitle(titleHint) {
-  const cleanHint = (titleHint || "").replace(/\.{2,}$/, "").trim().slice(0, 36);
-  if (cleanHint.length < 8) return "";
+  const cleanHint = (titleHint || "").replace(/\.{2,}$/, "").trim().slice(0, 48);
+  if (cleanHint.length < 18) return "";
   const scripts = document.querySelectorAll("script");
   for (const sc of scripts) {
     const txt = sc.textContent || "";
     const tIdx = txt.indexOf(cleanHint);
     if (tIdx < 0) continue;
-    const slice = txt.slice(Math.max(0, tIdx - 2400), tIdx + 1200);
+    const winStart = Math.max(0, tIdx - 600);
+    const slice = txt.slice(winStart, tIdx + 600);
+    const relTarget = tIdx - winStart;
     const matches = Array.from(slice.matchAll(/\\["(https?:\\/\\/[^"\\\\]+(?:\\\\.[^"\\\\]+)*)",\\s*(\\d{2,5}),\\s*(\\d{2,5})\\]/g));
     let bestUrl = "";
-    let bestArea = 0;
+    let bestDist = Infinity;
     for (const m of matches) {
       const cand = decodeScriptEscapedUrl(m[1]);
       if (isBadOrCroppedUrl(cand)) continue;
-      const area = (parseInt(m[2], 10) || 0) * (parseInt(m[3], 10) || 0);
-      if (area > bestArea) { bestArea = area; bestUrl = cand; }
+      const dist = Math.abs((m.index || 0) - relTarget);
+      if (dist < bestDist) { bestDist = dist; bestUrl = cand; }
     }
     if (bestUrl) return bestUrl;
   }
@@ -361,16 +373,19 @@ function extractCarouselSectionsFromRoot(root) {
     const resolvedImgs = [];
     for (const img of imgs) {
       const info = resolveImgHdInfo(img);
-      const key = (info.imageUrl || info.thumbUrl || "").slice(0, 120);
+      const tbn = extractTbnToken(info.thumbUrl || info.imageUrl, img);
+      const key = (tbn || info.imageUrl || info.thumbUrl || "").slice(0, 120);
       if (!key || seenImgKeys.has(key)) continue;
       seenImgKeys.add(key);
-      resolvedImgs.push({ ...info, _imgEl: img });
+      resolvedImgs.push({ ...info, tbn, _imgEl: img });
     }
     if (resolvedImgs.length === 0) continue;
 
+    const cardCount = groupEl.querySelectorAll('[role="listitem"], figure').length;
     rawSections.push({
       sectionTitle: matchedHeading ? matchedHeading.text : "Visual Study Aid",
       summary,
+      expectedCount: Math.max(resolvedImgs.length, cardCount),
       images: resolvedImgs,
     });
   }
@@ -379,10 +394,12 @@ function extractCarouselSectionsFromRoot(root) {
   for (const sec of rawSections) {
     const prev = merged[merged.length - 1];
     if (prev && prev.sectionTitle === sec.sectionTitle) {
-      const existing = new Set(prev.images.map((x) => x.imageUrl));
+      const existing = new Set(prev.images.map((x) => x.tbn || x.imageUrl));
       for (const im of sec.images) {
-        if (!existing.has(im.imageUrl)) prev.images.push(im);
+        const k = im.tbn || im.imageUrl;
+        if (!existing.has(k)) prev.images.push(im);
       }
+      prev.expectedCount = Math.max(prev.expectedCount || 0, prev.images.length);
       if (!prev.summary && sec.summary) prev.summary = sec.summary;
     } else {
       merged.push(sec);
@@ -410,6 +427,7 @@ async function extractCarouselSectionsWithProbe(root) {
     for (let i = candidates.length - 1; i >= 0; i--) {
       const el = candidates[i];
       if (!isElemVisible(el)) continue;
+      if (root && root.contains(el)) continue;
       const r = el.getBoundingClientRect();
       if (r.width >= 140 && r.height >= 120) return el;
     }
@@ -419,7 +437,7 @@ async function extractCarouselSectionsWithProbe(root) {
         if (beforeImgEls.has(im) || !isElemVisible(im)) continue;
         const r = im.getBoundingClientRect();
         if (r.width >= 180 && r.height >= 140) {
-          return im.closest('[role="region"], article, section, main') || im.parentElement?.parentElement || document.body;
+          return im.closest('[role="dialog"], [aria-modal="true"], [role="region"], article, section') || im.parentElement?.parentElement || document.body;
         }
       }
     }
@@ -431,7 +449,7 @@ async function extractCarouselSectionsWithProbe(root) {
     return u.split("#")[0].replace(/[?&](?:w|h|sz|s)=\\d+/gi, "").trim();
   };
 
-  const inspectViewerSlide = (panel, beforeSrcs) => {
+  const inspectViewerSlide = (panel, beforeSrcs, staleViewerUrl) => {
     const scope = panel || document.body;
     const imgs = Array.from(scope.querySelectorAll("img"));
     const vw = window.innerWidth || 1000;
@@ -453,6 +471,7 @@ async function extractCarouselSectionsWithProbe(root) {
 
       const u = ci.currentSrc || ci.src || "";
       if (!u || /favicon|gstatic\\.com\\/images\\/branding|avatar/i.test(u)) continue;
+      if (staleViewerUrl && u === staleViewerUrl && scope !== document.body) continue;
       if (scope === document.body && beforeSrcs && beforeSrcs.has(u)) continue;
 
       const visW = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
@@ -477,6 +496,7 @@ async function extractCarouselSectionsWithProbe(root) {
     let imageUrl = bestHdUrl || (!isBadOrCroppedUrl(resolved.imageUrl) ? resolved.imageUrl : "") || resolved.imageUrl || "";
     let sourcePageUrl = resolved.sourcePageUrl || "";
     let title = resolved.title || (activeImg ? (activeImg.getAttribute("alt") || "").replace(/\\s+/g, " ").trim() : "");
+    const tbn = activeImg ? extractTbnToken(bestPreviewUrl || resolved.thumbUrl || imageUrl, activeImg) : "";
 
     const slideScope = (activeImg && activeImg.closest('[role="listitem"], [aria-roledescription="slide"], figure, c-wiz')) || scope;
     const scanScopes = slideScope !== scope ? [slideScope, scope] : [scope];
@@ -519,6 +539,7 @@ async function extractCarouselSectionsWithProbe(root) {
       thumbUrl: previewUrl || imageUrl || "",
       sourcePageUrl,
       title,
+      tbn,
       previewUrl,
       isHd: Boolean(imageUrl && !isBadOrCroppedUrl(imageUrl)),
       sig,
@@ -562,15 +583,19 @@ async function extractCarouselSectionsWithProbe(root) {
       'button[aria-label*="Close" i]',
       '[role="button"][aria-label*="Close" i]',
     ].join(", ");
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < 3; attempt++) {
       const closeBtns = Array.from(document.querySelectorAll(closeSel));
       for (const cb of closeBtns) {
+        if (root && root.contains(cb)) continue;
         if (isElemVisible(cb) && typeof cb.click === "function") cb.click();
       }
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
-      for (let t = 0; t < 6; t++) {
-        await sleep(55);
-        if (!findViewerPanel(null)) return;
+      for (let t = 0; t < 8; t++) {
+        await sleep(60);
+        if (!findViewerPanel(null)) {
+          await sleep(80);
+          return;
+        }
       }
     }
   };
@@ -583,15 +608,21 @@ async function extractCarouselSectionsWithProbe(root) {
     document.dispatchEvent(new KeyboardEvent("keydown", ev));
   };
 
+  let prevSectionLastViewerUrl = "";
+
   for (let sIdx = 0; sIdx < sections.length; sIdx++) {
     const sec = sections[sIdx];
     const nextSec = sIdx + 1 < sections.length ? sections[sIdx + 1] : null;
     const nextSecUrls = new Set();
+    const nextSecTbns = new Set();
+    const nextSecSources = new Set();
     const nextSecTitles = new Set();
     if (nextSec) {
       for (const ni of nextSec.images) {
         if (ni.imageUrl) nextSecUrls.add(normKey(ni.imageUrl));
         if (ni.thumbUrl) nextSecUrls.add(normKey(ni.thumbUrl));
+        if (ni.tbn) nextSecTbns.add(ni.tbn);
+        if (ni.sourcePageUrl) nextSecSources.add(normKey(ni.sourcePageUrl));
         if (ni.title && ni.title.length >= 6) nextSecTitles.add(ni.title.toLowerCase());
       }
     }
@@ -600,9 +631,11 @@ async function extractCarouselSectionsWithProbe(root) {
     for (const item of sec.images) {
       const imgEl = item._imgEl;
       if (!imgEl || !imgEl.isConnected) continue;
-      const interactiveParent = imgEl.closest('[jsaction], [role="button"], a[href*="/imgres"], a[href^="#"], button, [tabindex]');
+      const interactiveParent = imgEl.closest('[jsaction], [role="button"], a[href*="/imgres"], a[href*="#imgrc"], button, [tabindex]');
       const plainAnchor = imgEl.closest("a[href]");
-      if (plainAnchor && !interactiveParent) continue;
+      if (plainAnchor && !interactiveParent && /^https?:/i.test(plainAnchor.href || "") && !/google\\./i.test(plainAnchor.href || "")) {
+        continue;
+      }
       const candidate = interactiveParent || imgEl;
       if (candidate && typeof candidate.click === "function") {
         clickTarget = candidate;
@@ -612,6 +645,7 @@ async function extractCarouselSectionsWithProbe(root) {
     if (!clickTarget) continue;
 
     try {
+      await closeViewer();
       const beforeImgEls = new Set(Array.from(document.querySelectorAll("img")));
       const beforeSrcs = new Set(
         Array.from(beforeImgEls)
@@ -621,7 +655,7 @@ async function extractCarouselSectionsWithProbe(root) {
 
       if (typeof clickTarget.scrollIntoView === "function") {
         clickTarget.scrollIntoView({ block: "center", inline: "nearest" });
-        await sleep(45);
+        await sleep(55);
       }
       clickTarget.click();
 
@@ -631,7 +665,7 @@ async function extractCarouselSectionsWithProbe(root) {
         await sleep(75);
         panel = findViewerPanel(beforeImgEls);
         if (!panel) continue;
-        firstSlide = inspectViewerSlide(panel, beforeSrcs);
+        firstSlide = inspectViewerSlide(panel, beforeSrcs, prevSectionLastViewerUrl);
         if (firstSlide.isHd) break;
       }
 
@@ -643,12 +677,12 @@ async function extractCarouselSectionsWithProbe(root) {
       const walked = [];
       const seenKeys = new Set();
       let lastSig = "";
-      const maxSlides = Math.min(12, Math.max(sec.images.length + 4, 8));
+      const sectionCap = Math.min(8, Math.max(sec.expectedCount || sec.images.length, sec.images.length, 2));
 
-      for (let step = 0; step < maxSlides; step++) {
+      for (let step = 0; step < sectionCap; step++) {
         let curSlide = null;
         if (step === 0) {
-          curSlide = firstSlide || inspectViewerSlide(panel, beforeSrcs);
+          curSlide = firstSlide || inspectViewerSlide(panel, beforeSrcs, prevSectionLastViewerUrl);
         } else {
           const curPanel = findViewerPanel(beforeImgEls);
           if (!curPanel) break;
@@ -664,7 +698,7 @@ async function extractCarouselSectionsWithProbe(root) {
             await sleep(75);
             const activePanel = findViewerPanel(beforeImgEls);
             if (!activePanel) break;
-            const probe = inspectViewerSlide(activePanel, beforeSrcs);
+            const probe = inspectViewerSlide(activePanel, beforeSrcs, "");
             if ((probe.imageUrl || probe.previewUrl) && probe.sig !== lastSig) {
               transitioned = true;
               curSlide = probe;
@@ -674,14 +708,16 @@ async function extractCarouselSectionsWithProbe(root) {
           if (!transitioned || !curSlide) break;
         }
 
-        const key = normKey(curSlide.imageUrl || curSlide.previewUrl);
-        if (step >= 2 && key && seenKeys.has(key)) break;
+        const key = normKey(curSlide.tbn || curSlide.imageUrl || curSlide.previewUrl);
+        if (step >= 1 && key && seenKeys.has(key)) break;
 
-        if (nextSec && (step >= Math.max(sec.images.length, 2) || (sec.images.length <= 1 && step >= 1))) {
+        if (nextSec && step >= 1) {
           const hitNextUrl = (curSlide.imageUrl && nextSecUrls.has(normKey(curSlide.imageUrl)))
             || (curSlide.thumbUrl && nextSecUrls.has(normKey(curSlide.thumbUrl)));
+          const hitNextTbn = curSlide.tbn && nextSecTbns.has(curSlide.tbn);
+          const hitNextSource = curSlide.sourcePageUrl && nextSecSources.has(normKey(curSlide.sourcePageUrl));
           const hitNextTitle = curSlide.title && nextSecTitles.has(curSlide.title.toLowerCase());
-          if (hitNextUrl || hitNextTitle) break;
+          if (hitNextUrl || hitNextTbn || hitNextSource || hitNextTitle) break;
         }
 
         if (curSlide.imageUrl || curSlide.thumbUrl) {
@@ -694,6 +730,7 @@ async function extractCarouselSectionsWithProbe(root) {
           const finalTitle = curSlide.title || (fallbackOrig ? fallbackOrig.title : "") || sec.sectionTitle;
 
           if (key) seenKeys.add(key);
+          prevSectionLastViewerUrl = curSlide.previewUrl || finalUrl || prevSectionLastViewerUrl;
           walked.push({
             imageUrl: finalUrl,
             thumbUrl: finalThumb,
@@ -713,7 +750,7 @@ async function extractCarouselSectionsWithProbe(root) {
         const walkedKeys = new Set(walked.map((w) => normKey(w.imageUrl || w.thumbUrl)).filter(Boolean));
         for (const orig of sec.images) {
           const ok = normKey(orig.imageUrl || orig.thumbUrl);
-          if (!orig.imageUrl || isBadOrCroppedUrl(orig.imageUrl)) continue;
+          if (!orig.imageUrl || (orig.imageUrl.startsWith("data:") && (!orig.thumbUrl || orig.thumbUrl.startsWith("data:")))) continue;
           if (ok && walkedKeys.has(ok)) continue;
           if (ok) walkedKeys.add(ok);
           mergedImgs.push({
@@ -731,7 +768,7 @@ async function extractCarouselSectionsWithProbe(root) {
   return sections.map((sec) => ({
     sectionTitle: sec.sectionTitle,
     summary: sec.summary,
-    images: sec.images.map(({ _imgEl, ...rest }) => rest),
+    images: sec.images.map(({ _imgEl, tbn, ...rest }) => rest),
   }));
 }
 `;
@@ -2406,17 +2443,14 @@ export class PlatoSidebarView extends ItemView {
         2,
         async (sec, sIdx) => {
           const rawItems = sec.images.slice(0, 8);
-          const targetCount = Math.min(8, rawItems.length);
-          const uncroppedSlides: AiModeCarouselImageResolved[] = [];
-          const nonDataFallbacks: AiModeCarouselImageResolved[] = [];
+          const finalSlides: AiModeCarouselImageResolved[] = [];
           const seenKeys = new Set<string>();
-          const missingTitleHints: string[] = [];
 
-          const pushSlide = (list: AiModeCarouselImageResolved[], slide: AiModeCarouselImageResolved): void => {
+          const pushSlide = (slide: AiModeCarouselImageResolved): void => {
             const key = slide.url.split("#")[0].trim();
-            if (!key || seenKeys.has(key)) return;
+            if (!key || key.startsWith("data:") || seenKeys.has(key)) return;
             seenKeys.add(key);
-            list.push(slide);
+            finalSlides.push(slide);
           };
 
           const probed = await this.runWithConcurrency(rawItems, 4, async (img) => {
@@ -2424,91 +2458,27 @@ export class PlatoSidebarView extends ItemView {
             return { img, best };
           });
 
+          // Keep strictly the exact Google AI Mode carousel images resolved above (never swap with DuckDuckGo/Bing)
           for (const { img, best } of probed) {
             const thumb = img.thumbUrl && !img.thumbUrl.startsWith("data:") ? img.thumbUrl : "";
+            const chosenUrl =
+              (best && !best.startsWith("data:") ? best : "") ||
+              (img.imageUrl && !img.imageUrl.startsWith("data:") ? img.imageUrl : "") ||
+              thumb;
+            if (!chosenUrl) continue;
             const title = (img.title || sec.sectionTitle || "").trim();
-            if (best && !best.startsWith("data:") && !isCroppedOrThumbUrl(best)) {
-              pushSlide(uncroppedSlides, {
-                url: best,
-                thumbUrl: thumb || best,
-                sourcePageUrl: img.sourcePageUrl || "",
-                title: title || sec.sectionTitle,
-              });
-            } else {
-              if (title && title !== sec.sectionTitle && missingTitleHints.length < 2) {
-                missingTitleHints.push(title.replace(/\.{2,}$/, "").trim());
-              }
-              if (best && !best.startsWith("data:")) {
-                nonDataFallbacks.push({
-                  url: best,
-                  thumbUrl: thumb || best,
-                  sourcePageUrl: img.sourcePageUrl || "",
-                  title: title || sec.sectionTitle,
-                });
-              }
-            }
-          }
-
-          // Batch 1 clean multi-provider visual search per section when Google AI Mode exposed
-          // base64 data: thumbnails or cropped squares instead of direct uncropped URLs.
-          if (uncroppedSlides.length < targetCount) {
-            const sectionQuery = buildCarouselSectionQuery(sec.sectionTitle);
-            if (sectionQuery.length >= 3) {
-              const suggestion: VisualConceptSuggestion = {
-                id: `carousel-sec-${sIdx}`,
-                concept: sectionQuery,
-                relatedText: sec.summary || sectionQuery,
-                anchorHeading: sec.sectionTitle,
-                visualObjective: `Visual diagram, chart, or study figure for ${sectionQuery}`,
-                imageCategory: "CONCEPTUAL DIAGRAMS",
-                primarySearchQuery: `${sectionQuery} diagram chart`,
-                alternativeSearchQueries: [sectionQuery, ...missingTitleHints].filter(Boolean),
-                searchQueries: [
-                  `${sectionQuery} diagram chart`,
-                  sectionQuery,
-                  ...missingTitleHints,
-                ].filter((q, i, arr) => q.length >= 3 && arr.indexOf(q) === i),
-                preferredSources: ["DuckDuckGo", "Wikipedia", "Wikimedia"],
-                placementInstruction: `Under ${sec.sectionTitle}`,
-                academicRelevance: sec.summary || sectionQuery,
-                historicalAccuracyRequirements: [],
-                priority: "high",
-                caption: sec.sectionTitle,
-              };
-
-              try {
-                const rawCandidates = await findCandidatesForSuggestion(
-                  suggestion,
-                  this.callbacks.getSearchConfig(),
-                  this.callbacks.http,
-                );
-                const ranked = rankCandidatesLocally(suggestion, rawCandidates, seenKeys);
-                for (const c of ranked) {
-                  if (uncroppedSlides.length >= targetCount) break;
-                  if (!c.url || c.url.startsWith("data:") || isCroppedOrThumbUrl(c.url)) continue;
-                  pushSlide(uncroppedSlides, {
-                    url: c.url,
-                    thumbUrl: c.thumbnailUrl || c.url,
-                    sourcePageUrl: c.sourcePageUrl || "",
-                    title: (c.title || sec.sectionTitle).trim(),
-                  });
-                }
-              } catch {
-                // Keep whatever already resolved
-              }
-            }
-          }
-
-          if (uncroppedSlides.length === 0 && nonDataFallbacks.length > 0) {
-            for (const fb of nonDataFallbacks.slice(0, targetCount)) {
-              pushSlide(uncroppedSlides, fb);
-            }
+            pushSlide({
+              url: chosenUrl,
+              thumbUrl: thumb || chosenUrl,
+              sourcePageUrl: img.sourcePageUrl || "",
+              title: title || sec.sectionTitle,
+            });
           }
 
           return {
             sectionTitle: sec.sectionTitle,
             summary: sec.summary,
-            images: uncroppedSlides.slice(0, 8),
+            images: finalSlides.slice(0, 8),
           };
         },
       );
@@ -2530,11 +2500,26 @@ export class PlatoSidebarView extends ItemView {
       const script = `(async () => {
         ${WEBVIEW_IMAGE_RESOLVER_SOURCE}
         ${WEBVIEW_CAROUSEL_EXTRACTOR_SOURCE}
+        const mainRoot = document.querySelector('[role="main"]') || document.querySelector('#search') || document.body;
+        const barAnchors = Array.from(mainRoot.querySelectorAll('button[aria-label*="Good response" i], button[aria-label*="Thumbs up" i], [role="button"][aria-label*="Good response" i]'));
+        let turnRoot = null;
+        if (barAnchors.length > 0) {
+          let cur = barAnchors[barAnchors.length - 1];
+          let best = cur.parentElement || cur;
+          while (cur && cur !== mainRoot && cur !== document.body) {
+            if (cur.querySelectorAll('button[aria-label*="Good response" i], button[aria-label*="Thumbs up" i], [role="button"][aria-label*="Good response" i]').length === 1) {
+              best = cur;
+              cur = cur.parentElement;
+            } else {
+              break;
+            }
+          }
+          turnRoot = best;
+        }
         const root =
+          turnRoot ||
           document.querySelector('[data-container-id="ai-overview"]') ||
-          document.querySelector('[role="main"]') ||
-          document.querySelector('#search') ||
-          document.body;
+          mainRoot;
         return await extractCarouselSectionsWithProbe(root);
       })()`;
       const result = await this.webviewEl.executeJavaScript<RawCarouselSection[]>(script, false);

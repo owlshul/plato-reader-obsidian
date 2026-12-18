@@ -383,39 +383,51 @@ function findInsertionLineIndex(
     }
   }
 
-  // 2. Match Markdown `#` heading OR bold/numbered subheading
+  // 2. Match Markdown `#` heading OR bold/numbered subheading (exact normalized match first, then substring)
   if (op.anchorHeading) {
     const targetHeading = normalizeForMatch(op.anchorHeading);
     if (targetHeading) {
+      let matchedIdx = -1;
       for (let i = 0; i < lines.length; i++) {
         if (masked[i]) continue;
         const h = isHeadingLine(lines[i]);
         if (!h.isHeading) continue;
-        const headingNorm = normalizeForMatch(h.text);
-        if (
-          headingNorm === targetHeading ||
-          headingNorm.includes(targetHeading) ||
-          targetHeading.includes(headingNorm)
+        if (normalizeForMatch(h.text) === targetHeading) {
+          matchedIdx = i;
+          break;
+        }
+      }
+      if (matchedIdx < 0) {
+        for (let i = 0; i < lines.length; i++) {
+          if (masked[i]) continue;
+          const h = isHeadingLine(lines[i]);
+          if (!h.isHeading) continue;
+          const headingNorm = normalizeForMatch(h.text);
+          if (headingNorm.includes(targetHeading) || targetHeading.includes(headingNorm)) {
+            matchedIdx = i;
+            break;
+          }
+        }
+      }
+      if (matchedIdx >= 0) {
+        // Skip blank lines and `---` dividers right under the heading to land after its opening paragraph (or entire code fence)
+        let cursor = matchedIdx + 1;
+        while (
+          cursor < lines.length &&
+          (!lines[cursor].trim() || isHorizontalRule(lines[cursor]))
         ) {
-          // Skip blank lines and `---` dividers right under the heading to land after its opening paragraph (or entire code fence)
-          let cursor = i + 1;
-          while (
-            cursor < lines.length &&
-            (!lines[cursor].trim() || isHorizontalRule(lines[cursor]))
-          ) {
+          cursor++;
+        }
+        if (cursor >= lines.length || isHeadingLine(lines[cursor]).isHeading) {
+          return matchedIdx;
+        }
+        if (masked[cursor]) {
+          while (cursor < lines.length && masked[cursor]) {
             cursor++;
           }
-          if (cursor >= lines.length || isHeadingLine(lines[cursor]).isHeading) {
-            return i;
-          }
-          if (masked[cursor]) {
-            while (cursor < lines.length && masked[cursor]) {
-              cursor++;
-            }
-            return Math.max(i, cursor - 1);
-          }
-          return advanceToSafeBlockEnd(lines, masked, cursor);
+          return Math.max(matchedIdx, cursor - 1);
         }
+        return advanceToSafeBlockEnd(lines, masked, cursor);
       }
     }
   }
@@ -927,13 +939,22 @@ function substantiveTokens(text: string): string[] {
   return tokenize(text).filter((t) => !OUTLINE_STOP_WORDS.has(t));
 }
 
+function stripLeadingHeadingPrefix(text: string): string {
+  return text
+    .replace(/^(?:\d+[.)]\s*|step\s+\d+[:.)-]?\s*|part\s+[ivx\d]+[:.)-]?\s*)/i, "")
+    .trim();
+}
+
 export function matchNoteHeadingForSection(
   sectionTitle: string,
   sectionSummary: string,
   noteMarkdown: string,
+  excludeHeadings?: Set<string>,
 ): { anchorHeading?: string; anchorSnippet?: string } {
   const lines = noteMarkdown.split(/\r?\n/);
   const masked = findCodeAndFrontmatterMask(lines);
+  const titleNormFull = normalizeForMatch(sectionTitle);
+  const titleNormBare = normalizeForMatch(stripLeadingHeadingPrefix(sectionTitle));
   const titleTokens = substantiveTokens(sectionTitle);
   const summaryTokens = new Set(substantiveTokens(sectionSummary));
   if (titleTokens.length === 0 && summaryTokens.size === 0) {
@@ -948,8 +969,13 @@ export function matchNoteHeadingForSection(
     const h = isHeadingLine(lines[i]);
     if (!h.isHeading) continue;
 
+    const cleanH = h.text.replace(/==|\*\*/g, "").trim();
+    if (excludeHeadings && excludeHeadings.has(cleanH)) continue;
+
+    const hNormFull = normalizeForMatch(cleanH);
+    const hNormBare = normalizeForMatch(stripLeadingHeadingPrefix(cleanH));
     const hTokens = new Set(substantiveTokens(h.text));
-    if (hTokens.size === 0) continue;
+    if (hTokens.size === 0 && !hNormBare) continue;
 
     let overlap = 0;
     for (const t of titleTokens) {
@@ -959,15 +985,19 @@ export function matchNoteHeadingForSection(
     for (const t of summaryTokens) {
       if (hTokens.has(t)) sumOverlap += 0.25;
     }
-    if (overlap === 0 && sumOverlap < 0.75) continue;
+    const exactMatch =
+      (titleNormFull && hNormFull === titleNormFull) ||
+      (titleNormBare && titleNormBare.length >= 6 && hNormBare === titleNormBare);
+    if (!exactMatch && overlap === 0 && sumOverlap < 0.75) continue;
 
     const isMdHeading = /^#{1,6}\s+/.test(lines[i]);
     const ratioBonus = titleTokens.length > 0 ? overlap / titleTokens.length : 0;
-    const score = overlap + ratioBonus + sumOverlap + (isMdHeading ? 0.5 : 0);
+    const exactBonus = exactMatch ? 4 : 0;
+    const score = exactBonus + overlap + ratioBonus + sumOverlap + (isMdHeading ? 0.5 : 0);
 
     if (score > bestScore) {
       bestScore = score;
-      bestHeading = h.text.replace(/==|\*\*/g, "").trim();
+      bestHeading = cleanH;
     }
   }
 
