@@ -14,6 +14,9 @@ import {
 } from "../src/context.ts";
 import { extractJsonArray } from "../src/visualConceptExtractor.ts";
 import {
+  DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT,
+} from "../src/visualTypes.ts";
+import {
   hasAdjacentImageOrGallery,
   insertVisualsIntoMarkdown,
   matchNoteHeadingForSection,
@@ -370,6 +373,18 @@ test("visual integration helpers clean AI Mode text, toggle tags, and place call
   const fallbackNotePrompt = buildNoteImagesAiPrompt("Unit 3 Federalism", "### Asymmetry\nIndia has 8 UTs.", 9500, "   ");
   assert.ok(fallbackNotePrompt.startsWith("Find the best educational images"));
 
+  const generateDefaultPrompt = buildNoteImagesAiPrompt(
+    "Unit 3 Federalism",
+    "### Section 1: Centre-State\nDetails.\n### Section 2: Fiscal\nGST details.",
+    9500,
+    "   ",
+    DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT,
+  );
+  assert.ok(generateDefaultPrompt.startsWith("Act as a subject specialist"));
+  assert.ok(generateDefaultPrompt.includes("Section 1 ONLY"));
+  assert.ok(generateDefaultPrompt.includes("'next'"));
+  assert.ok(generateDefaultPrompt.includes("Note: Unit 3 Federalism"));
+
   const longNote = [
     "## Part 1: Intro",
     "Detailed paragraph ".repeat(30),
@@ -645,6 +660,7 @@ test("createDefaultSettings and applyAnshulConfig load Anshul prompts and model 
   assert.equal(userSettings.activePresetId, "anshul_study");
   assert.ok(userSettings.customSystemPrompt.includes("asd-ste100 writing style"));
   assert.equal(userSettings.visualMaxImagesPerNote, 5);
+  assert.equal(userSettings.visualNoteGenerateAiPrompt, DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT);
 });
 
 test("hasRegisteredWebViewer returns false when core config is synced without registered view creator", () => {

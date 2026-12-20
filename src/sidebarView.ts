@@ -17,6 +17,10 @@ import {
   toggleQueryFragment,
 } from "./visualQueryHelpers";
 import { QuickTagEditorModal, parseAiModeTagLines } from "./visualReviewModal";
+import {
+  DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT,
+  DEFAULT_NOTE_VISUALS_AI_PROMPT,
+} from "./visualTypes";
 import type {
   AiModePromptTag,
   HttpRequestFn,
@@ -1445,6 +1449,14 @@ export class PlatoSidebarView extends ItemView {
         title: "Send your entire note to Google AI Mode to find helpful diagrams, charts & visuals",
       },
     });
+    const aiGenerateVisualsBtn = drawerBtns.createEl("button", {
+      text: "Generate Visuals",
+      cls: "plato-footer-btn",
+      attr: {
+        type: "button",
+        title: "Send your entire note to Google AI Mode to generate hand-drawn sketch-note visuals section by section",
+      },
+    });
     const scanTopicsBtn = drawerBtns.createEl("button", {
       text: "Topics",
       cls: "plato-footer-btn",
@@ -1458,7 +1470,10 @@ export class PlatoSidebarView extends ItemView {
     this.noteVisualsBodyEl = this.noteVisualsDrawerEl.createDiv({ cls: "plato-nv-body" });
 
     aiFindVisualsBtn.addEventListener("click", () => {
-      void this.triggerFindVisualsForNote(aiFindVisualsBtn);
+      void this.triggerNoteAiVisualPrompt("find", aiFindVisualsBtn);
+    });
+    aiGenerateVisualsBtn.addEventListener("click", () => {
+      void this.triggerNoteAiVisualPrompt("generate", aiGenerateVisualsBtn);
     });
     scanTopicsBtn.addEventListener("click", async () => {
       await this.scanNoteVisualTopics();
@@ -1939,17 +1954,28 @@ export class PlatoSidebarView extends ItemView {
       this.understandLensesRowEl.empty();
       const typed = this.composerInputEl ? this.composerInputEl.value.trim() : "";
 
-      const noteImagesBtn = this.understandLensesRowEl.createEl("button", {
-        text: "Find Visuals for Note",
-        cls: "plato-chip-btn is-note-images-chip",
-        attr: {
-          type: "button",
+      const noteActionSpecs: Array<{ kind: "find" | "generate"; text: string; title: string }> = [
+        {
+          kind: "find",
+          text: "Find Visuals for Note",
           title: "Send your entire note to Google AI Mode to find helpful diagrams, charts & visuals",
         },
-      });
-      noteImagesBtn.addEventListener("click", () => {
-        void this.triggerFindVisualsForNote(noteImagesBtn);
-      });
+        {
+          kind: "generate",
+          text: "Generate Visuals for Note",
+          title: "Send your entire note to Google AI Mode to generate hand-drawn study visuals section by section",
+        },
+      ];
+      for (const spec of noteActionSpecs) {
+        const noteBtn = this.understandLensesRowEl.createEl("button", {
+          text: spec.text,
+          cls: "plato-chip-btn is-note-images-chip",
+          attr: { type: "button", title: spec.title },
+        });
+        noteBtn.addEventListener("click", () => {
+          void this.triggerNoteAiVisualPrompt(spec.kind, noteBtn);
+        });
+      }
 
       const promptTags = settings.visualAiModePromptTags ?? [];
       for (const item of promptTags) {
@@ -3112,18 +3138,29 @@ export class PlatoSidebarView extends ItemView {
     });
 
     if (this.mode === "images") {
-      const emptyAction = box.createEl("button", {
-        text: "Find Visuals for Note",
-        cls: "plato-chip-btn is-note-images-chip",
-        attr: {
-          type: "button",
+      const emptyActions = box.createDiv({ cls: "plato-nv-empty-actions" });
+      const emptyButtons: Array<{ kind: "find" | "generate"; text: string; title: string }> = [
+        {
+          kind: "find",
+          text: "Find Visuals for Note",
           title: "Ask Google AI Mode to find section diagrams & charts for the active note",
         },
-      });
-      emptyAction.style.marginTop = "10px";
-      emptyAction.addEventListener("click", () => {
-        void this.triggerFindVisualsForNote(emptyAction);
-      });
+        {
+          kind: "generate",
+          text: "Generate Visuals for Note",
+          title: "Ask Google AI Mode to generate hand-drawn notebook study visuals starting with Section 1 (reply 'next' for following sections)",
+        },
+      ];
+      for (const spec of emptyButtons) {
+        const actionBtn = emptyActions.createEl("button", {
+          text: spec.text,
+          cls: "plato-chip-btn is-note-images-chip",
+          attr: { type: "button", title: spec.title },
+        });
+        actionBtn.addEventListener("click", () => {
+          void this.triggerNoteAiVisualPrompt(spec.kind, actionBtn);
+        });
+      }
     }
 
     this.gridPaneEl.empty();
@@ -3329,18 +3366,39 @@ export class PlatoSidebarView extends ItemView {
     }
   }
 
-  private async triggerFindVisualsForNote(btn?: HTMLButtonElement): Promise<void> {
+  private async triggerNoteAiVisualPrompt(
+    kind: "find" | "generate",
+    btn?: HTMLButtonElement,
+  ): Promise<void> {
     if (btn) btn.disabled = true;
     try {
       const active = await this.callbacks.getActiveNoteContent();
       if (!active || !active.content.trim()) {
-        new Notice("Open a Markdown note first to find images for it.");
+        new Notice(
+          kind === "generate"
+            ? "Open a Markdown note first to generate visuals for it."
+            : "Open a Markdown note first to find images for it.",
+        );
         return;
       }
+      const settings = this.callbacks.getSettings();
       const maxNoteChars = Platform.isDesktopApp ? 9500 : 1950;
-      const customPrompt = this.callbacks.getSettings().visualNoteAiPrompt;
-      const prompt = buildNoteImagesAiPrompt(active.title, active.content, maxNoteChars, customPrompt);
-      new Notice(`Asking Google AI Mode for visuals matching "${active.title}"...`);
+      const customPrompt =
+        kind === "generate" ? settings.visualNoteGenerateAiPrompt : settings.visualNoteAiPrompt;
+      const defaultPrompt =
+        kind === "generate" ? DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT : DEFAULT_NOTE_VISUALS_AI_PROMPT;
+      const prompt = buildNoteImagesAiPrompt(
+        active.title,
+        active.content,
+        maxNoteChars,
+        customPrompt,
+        defaultPrompt,
+      );
+      new Notice(
+        kind === "generate"
+          ? `Asking Google AI Mode to generate Section 1 visual for "${active.title}"...`
+          : `Asking Google AI Mode for visuals matching "${active.title}"...`,
+      );
       this.understandEngine = "google";
       this.switchPrimaryMode("ai-mode", false);
       this.submitPromptToGoogleAiMode(prompt, true);

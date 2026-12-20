@@ -147,6 +147,7 @@ export function buildNoteImagesAiPrompt(
   markdownContent: string,
   maxNoteChars = 9500,
   customInstruction?: string,
+  defaultInstruction: string = DEFAULT_NOTE_VISUALS_AI_PROMPT,
 ): string {
   let body = markdownContent;
   if (body.startsWith("---\n") || body.startsWith("---\r\n")) {
@@ -206,7 +207,7 @@ export function buildNoteImagesAiPrompt(
       : `${body.slice(0, proseBudget).trimEnd()}\n\n[Note truncated]`;
   }
 
-  const instruction = (customInstruction ?? "").trim() || DEFAULT_NOTE_VISUALS_AI_PROMPT;
+  const instruction = (customInstruction ?? "").trim() || defaultInstruction;
 
   return [
     instruction,

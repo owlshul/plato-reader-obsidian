@@ -128,6 +128,9 @@ export const DEFAULT_QUICK_IMAGE_TAGS: string[] = [
 export const DEFAULT_NOTE_VISUALS_AI_PROMPT =
   "Find the best educational images, diagrams, charts, flowcharts, maps, portraits, and UPSC/study visuals that would enhance these notes and make learning deeper and clearer. Show the best matching images in your output organized by each topic in my notes:";
 
+export const DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT =
+  "Act as a subject specialist & visual educator. Read the whole note, verify facts via web sources, and split it into numbered sections. Briefly list the section plan, then generate ONE hand-drawn notebook / sketch-note study visual (clean labels, arrows, key hooks for visual learning) for Section 1 ONLY right now. Then stop so I can type 'next' for Section 2, 3, etc.:";
+
 export const DEFAULT_AI_MODE_PROMPT_TAGS: AiModePromptTag[] = [
   { label: "ELI5", prompt: "explain simply like I am 5 with intuitive analogies" },
   { label: "Examples", prompt: "illustrate with concrete real-world examples and case studies" },
