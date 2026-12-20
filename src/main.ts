@@ -67,6 +67,7 @@ import { cleanExtractedAiModeText, extractDroppedImageCandidates } from "./visua
 import { VisualPreviewModal } from "./visualReviewModal";
 import {
   DEFAULT_AI_MODE_PROMPT_TAGS,
+  DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT,
   DEFAULT_QUICK_IMAGE_TAGS,
   type GallerySlide,
   type HttpRequestFn,
@@ -1015,6 +1016,17 @@ export default class PlatoReaderPlugin extends Plugin {
       this.settings.migratedMindmapPromptDefault = true;
       this.settings.migratedRadialMindmapPrompt = true;
       this.settings.migratedAdaptiveMindmapPrompt = true;
+      changed = true;
+    }
+
+    if (!this.settings.migratedStoryGenerateVisualPrompt) {
+      if (
+        !this.settings.visualNoteGenerateAiPrompt?.trim() ||
+        this.settings.visualNoteGenerateAiPrompt.startsWith("Act as a subject specialist & visual educator.")
+      ) {
+        this.settings.visualNoteGenerateAiPrompt = DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT;
+      }
+      this.settings.migratedStoryGenerateVisualPrompt = true;
       changed = true;
     }
 

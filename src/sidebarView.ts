@@ -3148,7 +3148,7 @@ export class PlatoSidebarView extends ItemView {
         {
           kind: "generate",
           text: "Generate Visuals for Note",
-          title: "Ask Google AI Mode to generate hand-drawn notebook study visuals starting with Section 1 (reply 'next' for following sections)",
+          title: "Ask Google AI Mode to grasp the note, recommend how many visuals you need, and draw story-style Visual 1 (reply 'next' for more)",
         },
       ];
       for (const spec of emptyButtons) {
@@ -3382,11 +3382,13 @@ export class PlatoSidebarView extends ItemView {
         return;
       }
       const settings = this.callbacks.getSettings();
-      const maxNoteChars = Platform.isDesktopApp ? 9500 : 1950;
       const customPrompt =
         kind === "generate" ? settings.visualNoteGenerateAiPrompt : settings.visualNoteAiPrompt;
       const defaultPrompt =
         kind === "generate" ? DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT : DEFAULT_NOTE_VISUALS_AI_PROMPT;
+      const effectiveInstruction = (customPrompt ?? "").trim() || defaultPrompt;
+      const mobileOverhead = effectiveInstruction.length + active.title.length + 16;
+      const maxNoteChars = Platform.isDesktopApp ? 9500 : Math.max(1000, 2380 - mobileOverhead);
       const prompt = buildNoteImagesAiPrompt(
         active.title,
         active.content,
@@ -3396,7 +3398,7 @@ export class PlatoSidebarView extends ItemView {
       );
       new Notice(
         kind === "generate"
-          ? `Asking Google AI Mode to generate Section 1 visual for "${active.title}"...`
+          ? `Asking Google AI Mode to plan visuals & draw Visual 1 for "${active.title}"...`
           : `Asking Google AI Mode for visuals matching "${active.title}"...`,
       );
       this.understandEngine = "google";

@@ -380,8 +380,9 @@ test("visual integration helpers clean AI Mode text, toggle tags, and place call
     "   ",
     DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT,
   );
-  assert.ok(generateDefaultPrompt.startsWith("Act as a subject specialist"));
-  assert.ok(generateDefaultPrompt.includes("Section 1 ONLY"));
+  assert.ok(generateDefaultPrompt.startsWith("Act as a subject specialist & visual storyteller"));
+  assert.ok(generateDefaultPrompt.includes("Ignore Markdown headings"));
+  assert.ok(generateDefaultPrompt.includes("Visual 1 ONLY"));
   assert.ok(generateDefaultPrompt.includes("'next'"));
   assert.ok(generateDefaultPrompt.includes("Note: Unit 3 Federalism"));
 

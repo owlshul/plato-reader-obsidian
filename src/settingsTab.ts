@@ -1070,7 +1070,7 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
       {
         key: "visualNoteGenerateAiPrompt",
         name: "Generate Visuals for Note prompt (Google AI)",
-        desc: "Instructions sent to Google AI Mode to generate step-by-step hand-drawn study visuals starting from Section 1 (reply 'next' for following sections).",
+        desc: "Instructions sent to Google AI Mode to grasp the full topic, decide how many visuals are needed, and generate story-style hand-drawn visuals starting from Visual 1 (reply 'next' for following visuals).",
         defaultPrompt: DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT,
         resetNotice: "Generate Visuals for Note prompt reset to default.",
       },

@@ -129,7 +129,7 @@ export const DEFAULT_NOTE_VISUALS_AI_PROMPT =
   "Find the best educational images, diagrams, charts, flowcharts, maps, portraits, and UPSC/study visuals that would enhance these notes and make learning deeper and clearer. Show the best matching images in your output organized by each topic in my notes:";
 
 export const DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT =
-  "Act as a subject specialist & visual educator. Read the whole note, verify facts via web sources, and split it into numbered sections. Briefly list the section plan, then generate ONE hand-drawn notebook / sketch-note study visual (clean labels, arrows, key hooks for visual learning) for Section 1 ONLY right now. Then stop so I can type 'next' for Section 2, 3, etc.:";
+  "Act as a subject specialist & visual storyteller. Ignore Markdown headings—read and deeply grasp the full topic first, verifying key facts online. Smartly decide how many visuals this note truly needs (e.g., 2-5 core scenes, not one per heading) and briefly list Visual 1, 2, etc. (what story/concept each explains). NEVER turn bullets into colorful text boxes. Generate Visual 1 ONLY right now: a clean hand-drawn notebook scene that explains the idea like a story—concrete metaphors, cause-and-effect action, and short labels around the sketch so the image alone builds vivid mental recall. Wait for 'next':";
 
 export const DEFAULT_AI_MODE_PROMPT_TAGS: AiModePromptTag[] = [
   { label: "ELI5", prompt: "explain simply like I am 5 with intuitive analogies" },
