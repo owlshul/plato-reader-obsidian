@@ -546,14 +546,29 @@ export class ImageZoomModal extends Modal {
   }
 }
 
-function resolveSlideSrc(app: App, rawUrl: string): string {
+function resolveSlideSrc(app: App, rawUrl: string, sourcePath = ""): string {
   const trimmed = rawUrl.trim();
   if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith("data:")) {
     return trimmed;
   }
-  const file = app.vault.getAbstractFileByPath(trimmed);
-  if (file instanceof TFile) {
-    return app.vault.getResourcePath(file);
+  let decoded = trimmed;
+  try {
+    decoded = decodeURIComponent(trimmed);
+  } catch {
+    decoded = trimmed;
+  }
+  const direct = app.vault.getAbstractFileByPath(trimmed) ?? app.vault.getAbstractFileByPath(decoded);
+  if (direct instanceof TFile) {
+    return app.vault.getResourcePath(direct);
+  }
+  const linked = app.metadataCache?.getFirstLinkpathDest?.(decoded, sourcePath);
+  if (linked instanceof TFile) {
+    return app.vault.getResourcePath(linked);
+  }
+  const bare = decoded.split("/").pop() || decoded;
+  const inAttachments = app.vault.getAbstractFileByPath(`attachments/${bare}`);
+  if (inAttachments instanceof TFile) {
+    return app.vault.getResourcePath(inAttachments);
   }
   return trimmed;
 }
@@ -1094,8 +1109,8 @@ export function renderVisualGalleryBlock(
     });
     slideEls.push(slideFrame);
 
-    const resolvedMain = resolveSlideSrc(app, slide.url);
-    const resolvedThumb = slide.thumbnailUrl ? resolveSlideSrc(app, slide.thumbnailUrl) : undefined;
+    const resolvedMain = resolveSlideSrc(app, slide.url, ctx.sourcePath);
+    const resolvedThumb = slide.thumbnailUrl ? resolveSlideSrc(app, slide.thumbnailUrl, ctx.sourcePath) : undefined;
     const img = slideFrame.createEl("img", {
       cls: "vni-gallery-img",
       attr: {
