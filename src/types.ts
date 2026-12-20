@@ -341,6 +341,7 @@ export interface PlatoReaderSettings {
   migratedRadialMindmapPrompt?: boolean;
   migratedAdaptiveMindmapPrompt?: boolean;
   migratedStoryGenerateVisualPrompt?: boolean;
+  migratedExamVisualPrompt?: boolean;
   visualEnableWikipedia: boolean;
   visualEnableWikimedia: boolean;
   visualEnableDuckDuckGo: boolean;

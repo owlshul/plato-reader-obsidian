@@ -62,6 +62,7 @@ import {
   hasImageInDataTransfer,
   renderVisualGalleryBlock,
   resolveDroppedSlidesFromDataTransfer,
+  saveDataImageUriToVault,
 } from "./visualGallery";
 import { cleanExtractedAiModeText, extractDroppedImageCandidates } from "./visualQueryHelpers";
 import { VisualPreviewModal } from "./visualReviewModal";
@@ -473,22 +474,60 @@ export default class PlatoReaderPlugin extends Plugin {
         const hasSyncFiles = Array.from(dtSnapshot.files || []).some(
           (f) => f.type.startsWith("image/") || /\.(?:png|jpe?g|webp|gif|svg|avif|bmp)$/i.test(f.name),
         );
-        const hasSyncUrl =
-          extractDroppedImageCandidates({
-            html: dtSnapshot.getData("text/html") || "",
-            uriList: dtSnapshot.getData("text/uri-list") || "",
-            plainText: dtSnapshot.getData("text/plain") || "",
-            allowAnyHttpUrl: false,
-          }).length > 0;
-        if (!hasSyncFiles && !hasSyncUrl) return;
+        const syncCandidates = extractDroppedImageCandidates({
+          html: dtSnapshot.getData("text/html") || "",
+          uriList: dtSnapshot.getData("text/uri-list") || "",
+          plainText: dtSnapshot.getData("text/plain") || "",
+          allowAnyHttpUrl: false,
+        });
+        const dataImageCandidates = syncCandidates.filter((c) => c.url.startsWith("data:image/"));
+        const hasDataImage = dataImageCandidates.length > 0;
+        if (!hasSyncFiles && syncCandidates.length === 0) return;
 
         const dropPos = (editor as unknown as { posAtMouse?: (ev: DragEvent) => { line: number } }).posAtMouse?.(evt);
         const dropLine = dropPos?.line ?? editor.getCursor().line;
-        if (!hasAdjacentImageOrGallery(editor.getValue(), dropLine)) return;
+        const adjacentToVisual = hasAdjacentImageOrGallery(editor.getValue(), dropLine);
+        if (!adjacentToVisual && !hasDataImage) return;
 
         evt.preventDefault();
         const targetFile = info.file;
-        void this.mergeDroppedDataTransferIntoFile(targetFile, dropLine, dtSnapshot, undefined, false);
+        if (adjacentToVisual) {
+          void this.mergeDroppedDataTransferIntoFile(targetFile, dropLine, dtSnapshot, undefined, false);
+          return;
+        }
+        void this.saveDataCandidatesAndInsert(targetFile.path, dataImageCandidates, (embeds, firstPath) => {
+          const insertAt = dropPos ?? editor.getCursor();
+          editor.replaceRange(`\n${embeds.join("\n")}\n`, {
+            line: insertAt.line,
+            ch: editor.getLine(insertAt.line).length,
+          });
+          new Notice(`Saved dropped image to "${firstPath}".`);
+        });
+      }),
+    );
+
+    // Prevent raw data:image/... strings from being pasted directly as multi-hundred-KB wikilinks/URIs
+    this.registerEvent(
+      this.app.workspace.on("editor-paste", (evt, editor, info) => {
+        if (evt.defaultPrevented || !info.file || !evt.clipboardData) return;
+        const dt = evt.clipboardData;
+        if (dt.files && dt.files.length > 0) return;
+        const plain = (dt.getData("text/plain") || "").trim();
+        const html = dt.getData("text/html") || "";
+        if (!/^data:image\//i.test(plain) && !/src=["']data:image\//i.test(html)) return;
+        const dataImageCandidates = extractDroppedImageCandidates({
+          html,
+          uriList: "",
+          plainText: plain,
+          allowAnyHttpUrl: false,
+        }).filter((c) => c.url.startsWith("data:image/"));
+        if (dataImageCandidates.length === 0) return;
+        evt.preventDefault();
+        const targetFile = info.file;
+        void this.saveDataCandidatesAndInsert(targetFile.path, dataImageCandidates, (embeds, firstPath) => {
+          editor.replaceSelection(embeds.join("\n"));
+          new Notice(`Saved pasted image to "${firstPath}".`);
+        });
       }),
     );
 
@@ -864,9 +903,9 @@ export default class PlatoReaderPlugin extends Plugin {
           const n = m.addedNodes[i];
           if (!(n instanceof HTMLElement || n instanceof SVGElement)) continue;
           if (
-            n instanceof SVGElement ||
             n.classList?.contains("mermaid") ||
-            n.querySelector?.(".mermaid")
+            (n instanceof SVGElement && Boolean(n.closest(".mermaid"))) ||
+            (n instanceof HTMLElement && Boolean(n.querySelector(".mermaid")))
           ) {
             this.scheduleMermaidScan();
             return;
@@ -1019,14 +1058,16 @@ export default class PlatoReaderPlugin extends Plugin {
       changed = true;
     }
 
-    if (!this.settings.migratedStoryGenerateVisualPrompt) {
+    if (!this.settings.migratedExamVisualPrompt) {
       if (
         !this.settings.visualNoteGenerateAiPrompt?.trim() ||
-        this.settings.visualNoteGenerateAiPrompt.startsWith("Act as a subject specialist & visual educator.")
+        this.settings.visualNoteGenerateAiPrompt.startsWith("Act as a subject specialist & visual educator.") ||
+        this.settings.visualNoteGenerateAiPrompt.startsWith("Act as a subject specialist & visual storyteller.")
       ) {
         this.settings.visualNoteGenerateAiPrompt = DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT;
       }
       this.settings.migratedStoryGenerateVisualPrompt = true;
+      this.settings.migratedExamVisualPrompt = true;
       changed = true;
     }
 
@@ -2329,12 +2370,25 @@ export default class PlatoReaderPlugin extends Plugin {
       return;
     }
 
+    const rawPrimaryUrl = (candidate.url || candidate.thumbnailUrl || "").trim();
     const useUrlOnly = this.settings.visualEmbedMode === "url";
     let vaultImagePath: string | undefined;
     let imageUrl: string | undefined;
 
-    if (useUrlOnly) {
-      imageUrl = candidate.url || candidate.thumbnailUrl;
+    if (rawPrimaryUrl.startsWith("data:image/")) {
+      const savedDataPath = await saveDataImageUriToVault(
+        this.app,
+        targetFile.path,
+        rawPrimaryUrl,
+        query || group?.concept || "ai-visual",
+      );
+      if (!savedDataPath) {
+        new Notice("Could not decode inline image data.");
+        return;
+      }
+      vaultImagePath = savedDataPath;
+    } else if (useUrlOnly) {
+      imageUrl = rawPrimaryUrl;
     } else {
       const noteSlug = slugifyFilename(targetFile.basename);
       const targetFolder = `${this.settings.visualAttachmentsFolder}/${noteSlug}`;
@@ -2383,6 +2437,24 @@ export default class PlatoReaderPlugin extends Plugin {
       }
     }
     return clean;
+  }
+
+  private async saveDataCandidatesAndInsert(
+    sourcePath: string,
+    candidates: Array<{ url: string; title?: string }>,
+    applyEmbeds: (embeds: string[], firstPath: string) => void,
+  ): Promise<void> {
+    const savedPaths: string[] = [];
+    const width = Math.max(150, this.settings.visualImageWidthPx);
+    for (const c of candidates) {
+      const p = await saveDataImageUriToVault(this.app, sourcePath, c.url, c.title || "ai-visual");
+      if (p) savedPaths.push(p);
+    }
+    if (savedPaths.length === 0) return;
+    applyEmbeds(
+      savedPaths.map((p) => `![[${p}|${width}]]`),
+      savedPaths[0],
+    );
   }
 
   private async mergeDroppedDataTransferIntoFile(

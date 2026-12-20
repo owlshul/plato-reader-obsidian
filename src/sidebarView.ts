@@ -3148,7 +3148,7 @@ export class PlatoSidebarView extends ItemView {
         {
           kind: "generate",
           text: "Generate Visuals for Note",
-          title: "Ask Google AI Mode to grasp the note, recommend how many visuals you need, and draw story-style Visual 1 (reply 'next' for more)",
+          title: "Ask Google AI Mode to grasp the note, recommend how many visuals you need, and draw an exam-friendly Visual 1 (reply 'next' for more)",
         },
       ];
       for (const spec of emptyButtons) {

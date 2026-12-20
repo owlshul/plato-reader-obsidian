@@ -598,6 +598,30 @@ async function saveBinaryToVaultAttachment(
   return targetPath;
 }
 
+export async function saveDataImageUriToVault(
+  app: App,
+  sourcePath: string,
+  dataUri: string,
+  titleHint?: string,
+): Promise<string | null> {
+  const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/i.exec(dataUri.trim());
+  if (!m?.[2]) return null;
+  try {
+    const binStr = atob(m[2].replace(/\s+/g, ""));
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+    return await saveBinaryToVaultAttachment(
+      app,
+      sourcePath,
+      bytes.buffer,
+      titleHint || "dropped-image",
+      m[1],
+    );
+  } catch {
+    return null;
+  }
+}
+
 export function hasImageInDataTransfer(dt: DataTransfer | null, allowPlainText = false): boolean {
   if (!dt) return false;
   if (dt.files && dt.files.length > 0) {
@@ -650,23 +674,14 @@ export async function resolveDroppedSlidesFromDataTransfer(
 
   for (const cand of extracted) {
     if (cand.url.startsWith("data:image/")) {
-      const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/i.exec(cand.url);
-      if (m?.[2]) {
-        try {
-          const binStr = atob(m[2]);
-          const bytes = new Uint8Array(binStr.length);
-          for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-          const savedPath = await saveBinaryToVaultAttachment(
-            app,
-            sourcePath,
-            bytes.buffer,
-            cand.title || "dropped-image",
-            m[1],
-          );
-          addSlide({ url: savedPath, ...(cand.title ? { title: cand.title } : {}) });
-        } catch {
-          // Ignore malformed data URL
-        }
+      const savedPath = await saveDataImageUriToVault(
+        app,
+        sourcePath,
+        cand.url,
+        cand.title || "dropped-image",
+      );
+      if (savedPath) {
+        addSlide({ url: savedPath, ...(cand.title ? { title: cand.title } : {}) });
       }
       continue;
     }
