@@ -13,6 +13,7 @@ import {
   DEFAULT_SIDEBAR_CHAT_SYSTEM_PROMPT,
   DisplayMode,
   EXAMPLE_PILL_DEFAULT_PROMPT,
+  GenerateVisualEngine,
   PROMPT_PRESETS,
   PROVIDERS,
   PROVIDER_ORDER,
@@ -1050,8 +1051,22 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
     this.addSectionHeading(
       parent,
       "Quick Filter Buttons & Google AI Prompts",
-      "Customize Find/Generate Visuals for Note prompts and one-tap chips shown in Visuals and Google AI Mode.",
+      "Choose where Generate Visuals opens (Gemini Web or Google AI Mode) and customize prompts & quick chips.",
     );
+
+    new Setting(parent)
+      .setName("Generate Visuals for Note opens in")
+      .setDesc("Gemini Web handles full-length notes at once and sequential image generation; Google AI Mode keeps everything in Search AI.")
+      .addDropdown((dd) =>
+        dd
+          .addOption("gemini", "Gemini Web (gemini.google.com) — Recommended")
+          .addOption("google_ai", "Google AI Mode (udm=50)")
+          .setValue(this.plugin.settings.visualGenerateEngine ?? "gemini")
+          .onChange(async (val) => {
+            this.plugin.settings.visualGenerateEngine = (val as GenerateVisualEngine) || "gemini";
+            await this.plugin.saveSettings();
+          }),
+      );
 
     const aiPromptSpecs: Array<{
       key: "visualNoteAiPrompt" | "visualNoteGenerateAiPrompt";
@@ -1063,14 +1078,14 @@ export class PlatoReaderSettingTab extends PluginSettingTab {
       {
         key: "visualNoteAiPrompt",
         name: "Find Visuals for Note prompt (Google AI)",
-        desc: "Instructions sent to Google AI Mode with your full note (and outline) when clicking Find Visuals for Note.",
+        desc: "Instructions sent to Google AI Mode with your full note when clicking Find Visuals for Note.",
         defaultPrompt: DEFAULT_NOTE_VISUALS_AI_PROMPT,
         resetNotice: "Find Visuals for Note prompt reset to default.",
       },
       {
         key: "visualNoteGenerateAiPrompt",
-        name: "Generate Visuals for Note prompt (Google AI)",
-        desc: "Instructions sent to Google AI Mode to grasp the topic, choose how many visuals are needed, and draw an uncluttered exam-replicable visual model starting with Visual 1 (reply 'next' for more).",
+        name: "Generate Visuals for Note prompt",
+        desc: "Instructions sent with your note to grasp the topic, choose how many visuals are needed, and draw an uncluttered exam-replicable visual model starting with Visual 1 (reply 'next' for more).",
         defaultPrompt: DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT,
         resetNotice: "Generate Visuals for Note prompt reset to default.",
       },

@@ -11,6 +11,8 @@ export type AIProvider = "groq" | "gemini" | "openrouter" | "openai";
 
 export type DisplayMode = "popover" | "sidebar";
 
+export type GenerateVisualEngine = "gemini" | "google_ai";
+
 export interface ModelInfo {
   id: string;
   name: string;
@@ -334,6 +336,7 @@ export interface PlatoReaderSettings {
   visualAiModePromptTags: AiModePromptTag[];
   visualNoteAiPrompt: string;
   visualNoteGenerateAiPrompt: string;
+  visualGenerateEngine: GenerateVisualEngine;
   noteAutoformatPrompt: string;
   noteMermaidPrompt: string;
   migratedFlowchartPill?: boolean;
@@ -406,6 +409,7 @@ export function createDefaultSettings(): PlatoReaderSettings {
     visualAiModePromptTags: DEFAULT_AI_MODE_PROMPT_TAGS.map((t) => ({ ...t })),
     visualNoteAiPrompt: DEFAULT_NOTE_VISUALS_AI_PROMPT,
     visualNoteGenerateAiPrompt: DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT,
+    visualGenerateEngine: "gemini",
     noteAutoformatPrompt: DEFAULT_AUTOFORMAT_PROMPT,
     noteMermaidPrompt: DEFAULT_MERMAID_MINDMAP_PROMPT,
     visualEnableWikipedia: true,
@@ -466,6 +470,7 @@ export function applyAnshulConfig(settings: PlatoReaderSettings): void {
   settings.visualAiModePromptTags = fresh.visualAiModePromptTags.map((t) => ({ ...t }));
   settings.visualNoteAiPrompt = fresh.visualNoteAiPrompt;
   settings.visualNoteGenerateAiPrompt = fresh.visualNoteGenerateAiPrompt;
+  settings.visualGenerateEngine = fresh.visualGenerateEngine;
   settings.noteAutoformatPrompt = fresh.noteAutoformatPrompt;
   settings.noteMermaidPrompt = fresh.noteMermaidPrompt;
   syncLegacyFieldsFromChain(settings);

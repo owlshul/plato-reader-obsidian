@@ -2,6 +2,7 @@ import { Component, ItemView, MarkdownRenderer, Notice, Platform, WorkspaceLeaf,
 import { AIProvider, PlatoReaderSettings, SidebarEntry, SidebarSession } from "./types";
 import { findCandidatesForSuggestion, rankCandidatesLocally } from "./visualImageSearch";
 import {
+  GEMINI_WEB_APP_URL,
   WEBVIEW_NODE_TO_MD_SOURCE,
   buildCarouselSectionQuery,
   buildGoogleAiModeUrl,
@@ -2263,11 +2264,28 @@ export class PlatoSidebarView extends ItemView {
 
   // ─── Google Webview + Injected Per-Reply "+ Note" Button ───
 
-  private submitPromptToGoogleAiMode(prompt: string, autoLaunchMobile = true): void {
+  private submitPromptToGoogleAiMode(
+    prompt: string,
+    autoLaunchMobile = true,
+    overrideBaseUrl?: string,
+  ): void {
     const clean = prompt.trim();
     if (!clean) return;
     this.isStagedAiMode = false;
     this.currentQuery = clean;
+
+    if (overrideBaseUrl) {
+      if (!Platform.isDesktopApp) {
+        this.pendingComposerPrompt = null;
+        void navigator.clipboard?.writeText(clean).catch(() => undefined);
+        new Notice("Full note prompt copied — paste it into Gemini!", 5000);
+        this.loadGoogleWebview("", true, autoLaunchMobile, overrideBaseUrl);
+        return;
+      }
+      this.pendingComposerPrompt = clean;
+      this.loadGoogleWebview("", true, autoLaunchMobile, overrideBaseUrl);
+      return;
+    }
 
     if (!Platform.isDesktopApp || clean.length <= 2400) {
       this.pendingComposerPrompt = null;
@@ -2292,7 +2310,7 @@ export class PlatoSidebarView extends ItemView {
       const pickVisibleComposer = () => {
         const candidates = Array.from(
           document.querySelectorAll(
-            'textarea[name="q"], textarea[aria-label*="Ask" i], textarea[aria-label*="follow" i], textarea, [contenteditable="true"][role="textbox"], div[contenteditable="true"]'
+            'rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"], [aria-label*="Enter a prompt" i], [aria-label*="Ask Gemini" i], textarea[name="q"], textarea[aria-label*="Ask" i], textarea[aria-label*="follow" i], textarea, [contenteditable="true"][role="textbox"], div[contenteditable="true"]'
           )
         ).filter((el) => {
           const cs = window.getComputedStyle(el);
@@ -2301,12 +2319,12 @@ export class PlatoSidebarView extends ItemView {
           return r.width >= 80 && r.height >= 16;
         });
         if (candidates.length === 0) return null;
-        // Prefer bottom-most follow-up composer ("Ask anything") over top search bar
+        // Prefer bottom-most follow-up composer ("Ask anything" / "Enter a prompt") over top search bar
         candidates.sort((a, b) => {
           const aLbl = ((a.getAttribute("aria-label") || "") + " " + (a.getAttribute("placeholder") || "")).toLowerCase();
           const bLbl = ((b.getAttribute("aria-label") || "") + " " + (b.getAttribute("placeholder") || "")).toLowerCase();
-          const aFollow = /ask|follow|anything|message/.test(aLbl) ? 1 : 0;
-          const bFollow = /ask|follow|anything|message/.test(bLbl) ? 1 : 0;
+          const aFollow = /enter a prompt|gemini|ask|follow|anything|message/.test(aLbl) ? 1 : 0;
+          const bFollow = /enter a prompt|gemini|ask|follow|anything|message/.test(bLbl) ? 1 : 0;
           if (aFollow !== bFollow) return bFollow - aFollow;
           return b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom;
         });
@@ -2314,11 +2332,11 @@ export class PlatoSidebarView extends ItemView {
       };
 
       const findSendBtn = (input) => {
-        const btnSel = 'button[aria-label*="Send" i], button[aria-label*="Ask" i], button[aria-label*="Submit" i], button[aria-label*="Search" i], button[type="submit"]';
-        const scope = input.closest("form") || input.parentElement?.parentElement?.parentElement || document;
-        const localBtns = Array.from(scope.querySelectorAll(btnSel)).filter((b) => !b.disabled && b.getBoundingClientRect().width > 0);
+        const btnSel = 'button.send-button, button[aria-label*="Send message" i], button[aria-label*="Send" i], button[mattooltip*="Send" i], button[aria-label*="Ask" i], button[aria-label*="Submit" i], button[aria-label*="Search" i], button[type="submit"]';
+        const scope = input.closest("form, rich-textarea, .input-area, .text-input-field") || input.parentElement?.parentElement?.parentElement || document;
+        const localBtns = Array.from(scope.querySelectorAll(btnSel)).filter((b) => !b.disabled && b.getAttribute("aria-disabled") !== "true" && b.getBoundingClientRect().width > 0);
         if (localBtns.length > 0) return localBtns[localBtns.length - 1];
-        const allBtns = Array.from(document.querySelectorAll(btnSel)).filter((b) => !b.disabled && b.getBoundingClientRect().width > 0);
+        const allBtns = Array.from(document.querySelectorAll(btnSel)).filter((b) => !b.disabled && b.getAttribute("aria-disabled") !== "true" && b.getBoundingClientRect().width > 0);
         allBtns.sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
         return allBtns[0] || null;
       };
@@ -2338,7 +2356,12 @@ export class PlatoSidebarView extends ItemView {
             input.dispatchEvent(new Event("change", { bubbles: true }));
           } else {
             input.textContent = promptText;
-            input.dispatchEvent(new Event("input", { bubbles: true }));
+            try {
+              input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: promptText }));
+            } catch {
+              input.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+            input.dispatchEvent(new Event("change", { bubbles: true }));
           }
 
           window.setTimeout(() => {
@@ -2368,7 +2391,7 @@ export class PlatoSidebarView extends ItemView {
     this.pendingComposerPrompt = null;
 
     try {
-      await this.webviewEl.executeJavaScript(this.buildWebviewComposerScript(prompt, 18), true);
+      await this.webviewEl.executeJavaScript(this.buildWebviewComposerScript(prompt, 28), true);
     } catch {
       // Fall back silently if webview navigated mid-execution
     }
@@ -2511,19 +2534,21 @@ export class PlatoSidebarView extends ItemView {
     query: string,
     forceBaseAiUrl = false,
     autoLaunchMobile = false,
+    overrideBaseUrl?: string,
   ): void {
     const targetUrl =
-      this.mode === "ai-mode"
+      overrideBaseUrl ||
+      (this.mode === "ai-mode"
         ? forceBaseAiUrl
           ? buildGoogleAiModeUrl("")
           : buildGoogleAiModeUrl(query)
-        : buildGoogleImagesUrl(query);
+        : buildGoogleImagesUrl(query));
 
     if (!Platform.isDesktopApp) {
-      if (autoLaunchMobile && query.trim()) {
+      if (autoLaunchMobile && (query.trim() || overrideBaseUrl)) {
         this.openExternalUrlViaLinkOrWindow(targetUrl);
       }
-      this.renderMobileGoogleFallback(targetUrl, query);
+      this.renderMobileGoogleFallback(targetUrl, overrideBaseUrl ? "" : query);
       return;
     }
 
@@ -2876,9 +2901,55 @@ export class PlatoSidebarView extends ItemView {
           bar.style.top = top + "px";
         }
 
-        function trigger(channel, btn, origLabel, doneLabel) {
+        async function toSessionDataUrl(img, candidateUrl) {
+          const url = candidateUrl || img.currentSrc || img.src || "";
+          if (!url || url.startsWith("data:")) return url;
+          try {
+            const resp = await fetch(url, { credentials: "include" });
+            if (resp.ok) {
+              const blob = await resp.blob();
+              if (blob && blob.size > 64) {
+                return await new Promise((res) => {
+                  const fr = new FileReader();
+                  fr.onloadend = () => res(typeof fr.result === "string" ? fr.result : "");
+                  fr.onerror = () => res("");
+                  fr.readAsDataURL(blob);
+                });
+              }
+            }
+          } catch {}
+          try {
+            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+              const canvas = document.createElement("canvas");
+              canvas.width = img.naturalWidth;
+              canvas.height = img.naturalHeight;
+              const ctx2d = canvas.getContext("2d");
+              if (ctx2d) {
+                ctx2d.drawImage(img, 0, 0);
+                return canvas.toDataURL("image/jpeg", 0.94);
+              }
+            }
+          } catch {}
+          return "";
+        }
+
+        async function trigger(channel, btn, origLabel, doneLabel) {
           if (!activeImg) return;
-          const info = resolveImgHdInfo(activeImg);
+          const imgSnapshot = activeImg;
+          const info = resolveImgHdInfo(imgSnapshot);
+          const candidate = info.imageUrl || info.thumbUrl || "";
+          const needsSessionCapture =
+            channel === "__VNI_INSERT_HD__:" &&
+            (candidate.startsWith("blob:") ||
+              (/gemini\\.google\\.com/i.test(location.hostname) && !candidate.startsWith("data:")));
+          if (needsSessionCapture) {
+            btn.textContent = "Saving...";
+            const captured = await toSessionDataUrl(imgSnapshot, candidate);
+            if (captured && captured.startsWith("data:image/")) {
+              info.imageUrl = captured;
+              info.thumbUrl = "";
+            }
+          }
           console.log(channel + JSON.stringify(info));
           btn.textContent = doneLabel;
           window.setTimeout(() => { btn.textContent = origLabel; }, 1400);
@@ -2887,13 +2958,13 @@ export class PlatoSidebarView extends ItemView {
         copyBtn.addEventListener("click", (e) => {
           e.preventDefault();
           e.stopPropagation();
-          trigger("__VNI_COPY_HD__:", copyBtn, "HD URL", "✓ Copied");
+          void trigger("__VNI_COPY_HD__:", copyBtn, "HD URL", "✓ Copied");
         });
 
         insertBtn.addEventListener("click", (e) => {
           e.preventDefault();
           e.stopPropagation();
-          trigger("__VNI_INSERT_HD__:", insertBtn, "+ Insert", "✓ Added");
+          void trigger("__VNI_INSERT_HD__:", insertBtn, "+ Insert", "✓ Added");
         });
 
         bar.addEventListener("mouseenter", () => {
@@ -2964,7 +3035,7 @@ export class PlatoSidebarView extends ItemView {
         ${WEBVIEW_IMAGE_RESOLVER_SOURCE}
         ${WEBVIEW_CAROUSEL_EXTRACTOR_SOURCE}
 
-        const MAIN_SEL = '[role="main"], #search, body';
+        const MAIN_SEL = '[role="main"], main, #search, body';
         const GOOD_SEL = 'button[aria-label*="Good response" i], button[aria-label*="Thumbs up" i], [role="button"][aria-label*="Good response" i], [role="button"][aria-label*="Thumbs up" i]';
         const COPY_SEL = 'button[aria-label*="Copy" i], [role="button"][aria-label*="Copy" i]';
 
@@ -3571,13 +3642,20 @@ export class PlatoSidebarView extends ItemView {
         return;
       }
       const settings = this.callbacks.getSettings();
+      const useGeminiForGenerate =
+        kind === "generate" && settings.visualGenerateEngine !== "google_ai";
+      const targetBaseUrl = useGeminiForGenerate ? GEMINI_WEB_APP_URL : undefined;
       const customPrompt =
         kind === "generate" ? settings.visualNoteGenerateAiPrompt : settings.visualNoteAiPrompt;
       const defaultPrompt =
         kind === "generate" ? DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT : DEFAULT_NOTE_VISUALS_AI_PROMPT;
       const effectiveInstruction = (customPrompt ?? "").trim() || defaultPrompt;
       const mobileOverhead = effectiveInstruction.length + active.title.length + 140;
-      const chunkLimit = Platform.isDesktopApp ? 7200 : Math.max(950, 2320 - mobileOverhead);
+      const chunkLimit = useGeminiForGenerate
+        ? 28000
+        : Platform.isDesktopApp
+          ? 7200
+          : Math.max(950, 2320 - mobileOverhead);
       const parts = splitNoteIntoPromptParts(active.content, chunkLimit);
 
       if (parts.length <= 1) {
@@ -3591,13 +3669,15 @@ export class PlatoSidebarView extends ItemView {
           instruction: effectiveInstruction,
         });
         new Notice(
-          kind === "generate"
-            ? `Asking Google AI Mode to plan visuals & draw Visual 1 for "${active.title}"...`
-            : `Asking Google AI Mode for visuals matching "${active.title}"...`,
+          useGeminiForGenerate
+            ? `Sending "${active.title}" to Gemini to draw Visual 1...`
+            : kind === "generate"
+              ? `Asking Google AI Mode to plan visuals & draw Visual 1 for "${active.title}"...`
+              : `Asking Google AI Mode for visuals matching "${active.title}"...`,
         );
         this.understandEngine = "google";
         this.switchPrimaryMode("ai-mode", false);
-        this.submitPromptToGoogleAiMode(singlePrompt, true);
+        this.submitPromptToGoogleAiMode(singlePrompt, true, targetBaseUrl);
         return;
       }
 
@@ -3622,7 +3702,7 @@ export class PlatoSidebarView extends ItemView {
       );
       this.understandEngine = "google";
       this.switchPrimaryMode("ai-mode", false);
-      this.submitPromptToGoogleAiMode(part1Prompt, true);
+      this.submitPromptToGoogleAiMode(part1Prompt, true, targetBaseUrl);
       this.renderNoteChunkStepperBar();
     } finally {
       if (btn) btn.disabled = false;

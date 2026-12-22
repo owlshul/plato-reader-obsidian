@@ -718,6 +718,7 @@ test("createDefaultSettings and applyAnshulConfig load Anshul prompts and model 
   assert.ok(userSettings.customSystemPrompt.includes("asd-ste100 writing style"));
   assert.equal(userSettings.visualMaxImagesPerNote, 5);
   assert.equal(userSettings.visualNoteGenerateAiPrompt, DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT);
+  assert.equal(userSettings.visualGenerateEngine, "gemini");
 });
 
 test("hasRegisteredWebViewer returns false when core config is synced without registered view creator", () => {

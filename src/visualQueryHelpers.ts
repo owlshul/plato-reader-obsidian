@@ -1,5 +1,7 @@
 import { DEFAULT_NOTE_VISUALS_AI_PROMPT } from "./visualTypes";
 
+export const GEMINI_WEB_APP_URL = "https://gemini.google.com/app";
+
 export function cleanSelectionQuery(rawSelection: string, suffixWord = ""): string {
   const cleaned = rawSelection
     .replace(/```[\s\S]*?```/g, " ")
