@@ -142,13 +142,7 @@ function extractMarkdownOutlineLines(markdownTail: string): string[] {
   return outline;
 }
 
-export function buildNoteImagesAiPrompt(
-  noteTitle: string,
-  markdownContent: string,
-  maxNoteChars = 9500,
-  customInstruction?: string,
-  defaultInstruction: string = DEFAULT_NOTE_VISUALS_AI_PROMPT,
-): string {
+function stripNoteVisualAndFrontmatter(markdownContent: string): string {
   let body = markdownContent;
   if (body.startsWith("---\n") || body.startsWith("---\r\n")) {
     const endIdx = body.indexOf("\n---", 3);
@@ -156,12 +150,141 @@ export function buildNoteImagesAiPrompt(
       body = body.slice(endIdx + 4);
     }
   }
-  body = body
+  return body
     .replace(/```visual-gallery[\s\S]*?```/gi, "")
     .replace(/!\[\[[^\]]+\]\]/g, "")
     .replace(/!\[[^\]]*\]\([^)]+\)/g, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+export function splitNoteIntoPromptParts(
+  markdownContent: string,
+  maxChunkChars = 7200,
+): string[] {
+  const body = stripNoteVisualAndFrontmatter(markdownContent);
+  if (!body) return [];
+  const cap = Math.max(400, maxChunkChars);
+  if (body.length <= cap) return [body];
+
+  const parts: string[] = [];
+  let cursor = 0;
+
+  while (cursor < body.length) {
+    if (body.length - cursor <= cap) {
+      const tail = body.slice(cursor).trim();
+      if (tail) parts.push(tail);
+      break;
+    }
+
+    const windowText = body.slice(cursor, cursor + cap);
+    let cutRel = -1;
+
+    // 1. Prefer splitting cleanly right before a Markdown heading in the second half of the window
+    const minHeadingPos = Math.floor(cap * 0.45);
+    let searchPos = windowText.length;
+    while (searchPos > minHeadingPos) {
+      const idx = windowText.lastIndexOf("\n#", searchPos);
+      if (idx < minHeadingPos) break;
+      if (/^\n#{1,6}\s+/.test(windowText.slice(idx))) {
+        cutRel = idx;
+        break;
+      }
+      searchPos = idx - 1;
+    }
+
+    // 2. Otherwise prefer paragraph break, then single newline
+    if (cutRel < 0) {
+      const paraIdx = windowText.lastIndexOf("\n\n");
+      if (paraIdx >= Math.floor(cap * 0.5)) {
+        cutRel = paraIdx;
+      } else {
+        const nlIdx = windowText.lastIndexOf("\n");
+        if (nlIdx >= Math.floor(cap * 0.55)) {
+          cutRel = nlIdx;
+        } else {
+          const spIdx = windowText.lastIndexOf(" ");
+          cutRel = spIdx >= Math.floor(cap * 0.7) ? spIdx : cap;
+        }
+      }
+    }
+
+    const piece = body.slice(cursor, cursor + cutRel).trim();
+    if (piece) parts.push(piece);
+    cursor += Math.max(1, cutRel);
+    while (cursor < body.length && (body[cursor] === "\n" || body[cursor] === " ")) {
+      cursor++;
+    }
+  }
+
+  return parts;
+}
+
+export function buildNoteChunkMessage(params: {
+  kind: "find" | "generate";
+  noteTitle: string;
+  partIndex: number;
+  totalParts: number;
+  chunkText?: string;
+  instruction: string;
+  earlyTrigger?: boolean;
+}): string {
+  const { kind, noteTitle, partIndex, totalParts, chunkText = "", instruction, earlyTrigger } = params;
+  const cleanInst = instruction.trim();
+
+  if (earlyTrigger) {
+    return [
+      `Stop waiting for remaining parts. Using ALL parts of "${noteTitle}" shared so far (${partIndex}/${totalParts}), now proceed:`,
+      cleanInst,
+    ].join("\n\n");
+  }
+
+  if (totalParts <= 1) {
+    return [
+      cleanInst,
+      "",
+      `Note: ${noteTitle}`,
+      chunkText,
+    ].join("\n");
+  }
+
+  const partNum = partIndex + 1;
+  if (partIndex === 0) {
+    return [
+      `I am sending my note "${noteTitle}" in ${totalParts} parts so you read the full content without truncation (${kind === "generate" ? "visual generation" : "visual search"} will come after I finish sending the parts).`,
+      `Read Part 1 of ${totalParts} below and reply ONLY: "Got Part 1 — ready for Part 2" (do not generate anything yet):`,
+      "",
+      `[Part 1/${totalParts}]`,
+      chunkText,
+    ].join("\n");
+  }
+
+  if (partNum < totalParts) {
+    return [
+      `[Part ${partNum}/${totalParts} of "${noteTitle}"]`,
+      chunkText,
+      "",
+      `Read Part ${partNum} and reply ONLY: "Got Part ${partNum} — ready for Part ${partNum + 1}" (keep waiting, do not generate anything yet).`,
+    ].join("\n");
+  }
+
+  return [
+    `[Final Part ${totalParts}/${totalParts} of "${noteTitle}"]`,
+    chunkText,
+    "",
+    `You now have the COMPLETE note "${noteTitle}" across all ${totalParts} parts above. Using everything shared so far:`,
+    cleanInst,
+  ].join("\n");
+}
+
+export function buildNoteImagesAiPrompt(
+  noteTitle: string,
+  markdownContent: string,
+  maxNoteChars = 9500,
+  customInstruction?: string,
+  defaultInstruction: string = DEFAULT_NOTE_VISUALS_AI_PROMPT,
+): string {
+  const body = stripNoteVisualAndFrontmatter(markdownContent);
 
   let clipped = body;
   if (body.length > maxNoteChars) {

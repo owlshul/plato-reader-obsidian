@@ -849,6 +849,87 @@
   flex-direction: column;
 }
 
+.plato-chunk-bar {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 16px);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+  z-index: 14;
+  white-space: nowrap;
+}
+
+.plato-chunk-status {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 0 4px 0 3px;
+}
+
+.plato-chunk-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 23px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.plato-chunk-btn:hover {
+  border-color: var(--interactive-accent);
+  color: var(--interactive-accent);
+}
+
+.plato-chunk-btn.is-primary {
+  background: var(--interactive-accent);
+  border-color: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-weight: 600;
+}
+
+.plato-chunk-btn.is-primary:hover {
+  filter: brightness(1.08);
+  color: var(--text-on-accent);
+}
+
+.plato-chunk-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.plato-chunk-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.plato-chunk-close:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
 .plato-web-float-bar {
   position: absolute;
   right: 12px;

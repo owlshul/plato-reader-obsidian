@@ -24,6 +24,7 @@ import {
 } from "../src/visualInserter.ts";
 import {
   buildCarouselSectionQuery,
+  buildNoteChunkMessage,
   buildNoteImagesAiPrompt,
   cleanExtractedAiModeText,
   cleanSelectionQuery,
@@ -34,6 +35,7 @@ import {
   hasRegisteredWebViewer,
   isCroppedOrThumbUrl,
   parseSvgNaturalSize,
+  splitNoteIntoPromptParts,
   toggleQueryFragment,
 } from "../src/visualQueryHelpers.ts";
 import { computePillPosition } from "../src/floatingPill.ts";
@@ -406,6 +408,59 @@ test("visual integration helpers clean AI Mode text, toggle tags, and place call
   assert.ok(tightPrompt.includes("### Part 3: Sixth Schedule & ADCs"));
   assert.ok(tightPrompt.includes("- Key Constitutional Articles Summary"));
   assert.ok(tightPrompt.length <= 860, `Prompt stayed compact (${tightPrompt.length} chars)`);
+
+  // Multi-part chunking for sending full long notes sequentially to Google AI Mode
+  assert.equal(splitNoteIntoPromptParts("Short note", 1000).length, 1);
+  const splitParts = splitNoteIntoPromptParts(longNote, 520);
+  assert.ok(splitParts.length >= 2);
+  assert.ok(splitParts.every((p) => p.length <= 520));
+  assert.ok(splitParts.join("\n").includes("Art 239AA and 240 summary."));
+
+  const part1Msg = buildNoteChunkMessage({
+    kind: "generate",
+    noteTitle: "Long Note",
+    partIndex: 0,
+    totalParts: 3,
+    chunkText: splitParts[0],
+    instruction: DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT,
+  });
+  assert.ok(part1Msg.includes("[Part 1/3]"));
+  assert.ok(part1Msg.includes("ready for Part 2"));
+  assert.equal(part1Msg.includes("Visual 1 ONLY right now"), false);
+
+  const midPartMsg = buildNoteChunkMessage({
+    kind: "generate",
+    noteTitle: "Long Note",
+    partIndex: 1,
+    totalParts: 3,
+    chunkText: "Part 2 text",
+    instruction: DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT,
+  });
+  assert.ok(midPartMsg.includes("[Part 2/3 of \"Long Note\"]"));
+  assert.ok(midPartMsg.includes("ready for Part 3"));
+
+  const finalPartMsg = buildNoteChunkMessage({
+    kind: "generate",
+    noteTitle: "Long Note",
+    partIndex: 2,
+    totalParts: 3,
+    chunkText: "Part 3 text",
+    instruction: DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT,
+  });
+  assert.ok(finalPartMsg.includes("[Final Part 3/3 of \"Long Note\"]"));
+  assert.ok(finalPartMsg.includes("replicate in an exam"));
+
+  const earlyTriggerMsg = buildNoteChunkMessage({
+    kind: "generate",
+    noteTitle: "Long Note",
+    partIndex: 2,
+    totalParts: 3,
+    instruction: DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT,
+    earlyTrigger: true,
+  });
+  assert.ok(earlyTriggerMsg.includes("Stop waiting for remaining parts"));
+  assert.ok(earlyTriggerMsg.includes("shared so far (2/3)"));
+  assert.ok(earlyTriggerMsg.includes("Visual 1 ONLY"));
 
   // HD image extraction helpers (Google AF_initDataCallback & Instagram/OG meta)
   const fakeScript = `AF_initDataCallback({data:["tbn12345",["https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcAbc",180,320],["https://cdn.example.com/highres-diagram.png",1200,1600]]})`;

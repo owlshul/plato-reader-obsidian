@@ -6,6 +6,7 @@ import {
   buildCarouselSectionQuery,
   buildGoogleAiModeUrl,
   buildGoogleImagesUrl,
+  buildNoteChunkMessage,
   buildNoteImagesAiPrompt,
   cleanExtractedAiModeText,
   cleanSelectionQuery,
@@ -14,6 +15,7 @@ import {
   hasQueryFragment,
   hasRegisteredWebViewer,
   isCroppedOrThumbUrl,
+  splitNoteIntoPromptParts,
   toggleQueryFragment,
 } from "./visualQueryHelpers";
 import { QuickTagEditorModal, parseAiModeTagLines } from "./visualReviewModal";
@@ -968,6 +970,14 @@ export class PlatoSidebarView extends ItemView {
   private toolsMapPreviewEl!: HTMLDivElement;
   private lastGeneratedMermaidMd = "";
   private webFloatBarEl!: HTMLDivElement;
+  private chunkStepperBarEl!: HTMLDivElement;
+  private noteChunkQueue: {
+    kind: "find" | "generate";
+    noteTitle: string;
+    parts: string[];
+    nextIndex: number;
+    instruction: string;
+  } | null = null;
 
   // Dock 1: Understand (Fast AI + Google Web synthesis)
   private understandDockEl!: HTMLDivElement;
@@ -1127,6 +1137,7 @@ export class PlatoSidebarView extends ItemView {
         this.currentQuery = "";
         this.webviewEl = null;
         this.isStagedAiMode = false;
+        this.noteChunkQueue = null;
         this.renderEmptyExploreState();
         return;
       }
@@ -1160,6 +1171,8 @@ export class PlatoSidebarView extends ItemView {
     this.buildToolsPane();
 
     // Contextual floating capture bar (lives ON the Google AI Mode reply surface)
+    this.chunkStepperBarEl = this.mainStageEl.createDiv({ cls: "plato-chunk-bar" });
+    this.chunkStepperBarEl.style.display = "none";
     this.webFloatBarEl = this.mainStageEl.createDiv({ cls: "plato-web-float-bar" });
     this.webFloatBarEl.style.display = "none";
     const addAiNoteFloatBtn = this.webFloatBarEl.createEl("button", {
@@ -1861,9 +1874,144 @@ export class PlatoSidebarView extends ItemView {
   }
 
   private syncWebFloatBarVisibility(): void {
-    if (!this.webFloatBarEl) return;
-    const show = this.mode === "ai-mode" && !this.isStagedAiMode && Boolean(this.webviewEl);
-    this.webFloatBarEl.style.display = show ? "inline-flex" : "none";
+    if (this.webFloatBarEl) {
+      const show = this.mode === "ai-mode" && !this.isStagedAiMode && Boolean(this.webviewEl);
+      this.webFloatBarEl.style.display = show ? "inline-flex" : "none";
+    }
+    this.renderNoteChunkStepperBar();
+  }
+
+  private renderNoteChunkStepperBar(): void {
+    if (!this.chunkStepperBarEl) return;
+    const q = this.noteChunkQueue;
+    const show = Boolean(
+      q &&
+        q.nextIndex < q.parts.length &&
+        this.mode === "ai-mode" &&
+        !this.isStagedAiMode,
+    );
+    if (!show || !q) {
+      this.chunkStepperBarEl.style.display = "none";
+      this.chunkStepperBarEl.empty();
+      return;
+    }
+
+    this.chunkStepperBarEl.empty();
+    const sentCount = q.nextIndex;
+    const total = q.parts.length;
+    const isFinalPart = sentCount === total - 1;
+
+    this.chunkStepperBarEl.createSpan({
+      cls: "plato-chunk-status",
+      text: `Part ${sentCount}/${total}`,
+    });
+
+    const nextLabel = isFinalPart
+      ? `Send ${total}/${total} + ${q.kind === "generate" ? "Visual 1" : "Find"}`
+      : `Send Part ${sentCount + 1}/${total}`;
+    const sendNextBtn = this.chunkStepperBarEl.createEl("button", {
+      text: nextLabel,
+      cls: "plato-chunk-btn is-primary",
+      attr: {
+        type: "button",
+        title: isFinalPart
+          ? "Send the final part and run the visual instruction"
+          : "Send the next part of your note into this Google AI chat",
+      },
+    });
+    sendNextBtn.addEventListener("click", () => {
+      void this.advanceNoteChunkQueue(false, sendNextBtn);
+    });
+
+    const runNowBtn = this.chunkStepperBarEl.createEl("button", {
+      text: q.kind === "generate" ? "Generate Visual 1" : "Find Visuals",
+      cls: "plato-chunk-btn",
+      attr: {
+        type: "button",
+        title: `Stop sending remaining parts and run now using Parts 1–${sentCount}`,
+      },
+    });
+    runNowBtn.addEventListener("click", () => {
+      void this.advanceNoteChunkQueue(true, runNowBtn);
+    });
+
+    const closeBtn = this.chunkStepperBarEl.createEl("button", {
+      text: "×",
+      cls: "plato-chunk-close",
+      attr: { type: "button", title: "Dismiss note-part sender", "aria-label": "Dismiss" },
+    });
+    closeBtn.addEventListener("click", () => {
+      this.noteChunkQueue = null;
+      this.renderNoteChunkStepperBar();
+    });
+
+    this.chunkStepperBarEl.style.display = "inline-flex";
+  }
+
+  private async advanceNoteChunkQueue(
+    earlyTrigger: boolean,
+    btn?: HTMLButtonElement,
+  ): Promise<void> {
+    const q = this.noteChunkQueue;
+    if (!q || q.nextIndex >= q.parts.length) {
+      this.noteChunkQueue = null;
+      this.renderNoteChunkStepperBar();
+      return;
+    }
+
+    if (btn) btn.disabled = true;
+    try {
+      const partIdx = q.nextIndex;
+      const total = q.parts.length;
+      const prompt = earlyTrigger
+        ? buildNoteChunkMessage({
+            kind: q.kind,
+            noteTitle: q.noteTitle,
+            partIndex: partIdx,
+            totalParts: total,
+            instruction: q.instruction,
+            earlyTrigger: true,
+          })
+        : buildNoteChunkMessage({
+            kind: q.kind,
+            noteTitle: q.noteTitle,
+            partIndex: partIdx,
+            totalParts: total,
+            chunkText: q.parts[partIdx],
+            instruction: q.instruction,
+          });
+
+      let sentInWebview = false;
+      if (Platform.isDesktopApp && this.webviewEl?.executeJavaScript) {
+        sentInWebview = await this.submitFollowUpInOpenWebview(prompt);
+      }
+      if (!sentInWebview) {
+        await navigator.clipboard?.writeText(prompt);
+        new Notice(
+          earlyTrigger
+            ? `Copied ${q.kind === "generate" ? "Generate Visual 1" : "Find Visuals"} prompt — paste into Google AI Mode.`
+            : `Copied Part ${partIdx + 1}/${total} — paste into Google AI Mode.`,
+          4500,
+        );
+      } else {
+        new Notice(
+          earlyTrigger
+            ? `Sent ${q.kind === "generate" ? "Generate Visual 1" : "Find Visuals"} using Parts 1–${partIdx}.`
+            : partIdx + 1 === total
+              ? `Sent Final Part ${total}/${total} + ${q.kind === "generate" ? "Visual 1" : "Find Visuals"} prompt.`
+              : `Sent Part ${partIdx + 1}/${total} — wait for reply, then click Send Part ${partIdx + 2}/${total}.`,
+        );
+      }
+
+      if (earlyTrigger || partIdx + 1 >= total) {
+        this.noteChunkQueue = null;
+      } else {
+        q.nextIndex = partIdx + 1;
+      }
+      this.renderNoteChunkStepperBar();
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   }
 
   private syncExploreChrome(): void {
@@ -2136,24 +2284,48 @@ export class PlatoSidebarView extends ItemView {
     this.loadGoogleWebview("", true, autoLaunchMobile);
   }
 
-  private async trySubmitPendingComposerPrompt(): Promise<void> {
-    const prompt = this.pendingComposerPrompt;
-    if (!prompt || this.mode !== "ai-mode" || !this.webviewEl?.executeJavaScript) return;
-    this.pendingComposerPrompt = null;
-
+  private buildWebviewComposerScript(prompt: string, maxAttempts: number): string {
     const encodedPrompt = JSON.stringify(prompt);
-    const script = `(() => {
+    return `(() => new Promise((resolve) => {
       const promptText = ${encodedPrompt};
       let attempts = 0;
+      const pickVisibleComposer = () => {
+        const candidates = Array.from(
+          document.querySelectorAll(
+            'textarea[name="q"], textarea[aria-label*="Ask" i], textarea[aria-label*="follow" i], textarea, [contenteditable="true"][role="textbox"], div[contenteditable="true"]'
+          )
+        ).filter((el) => {
+          const cs = window.getComputedStyle(el);
+          if (cs.display === "none" || cs.visibility === "hidden") return false;
+          const r = el.getBoundingClientRect();
+          return r.width >= 80 && r.height >= 16;
+        });
+        if (candidates.length === 0) return null;
+        // Prefer bottom-most follow-up composer ("Ask anything") over top search bar
+        candidates.sort((a, b) => {
+          const aLbl = ((a.getAttribute("aria-label") || "") + " " + (a.getAttribute("placeholder") || "")).toLowerCase();
+          const bLbl = ((b.getAttribute("aria-label") || "") + " " + (b.getAttribute("placeholder") || "")).toLowerCase();
+          const aFollow = /ask|follow|anything|message/.test(aLbl) ? 1 : 0;
+          const bFollow = /ask|follow|anything|message/.test(bLbl) ? 1 : 0;
+          if (aFollow !== bFollow) return bFollow - aFollow;
+          return b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom;
+        });
+        return candidates[0];
+      };
+
+      const findSendBtn = (input) => {
+        const btnSel = 'button[aria-label*="Send" i], button[aria-label*="Ask" i], button[aria-label*="Submit" i], button[aria-label*="Search" i], button[type="submit"]';
+        const scope = input.closest("form") || input.parentElement?.parentElement?.parentElement || document;
+        const localBtns = Array.from(scope.querySelectorAll(btnSel)).filter((b) => !b.disabled && b.getBoundingClientRect().width > 0);
+        if (localBtns.length > 0) return localBtns[localBtns.length - 1];
+        const allBtns = Array.from(document.querySelectorAll(btnSel)).filter((b) => !b.disabled && b.getBoundingClientRect().width > 0);
+        allBtns.sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom);
+        return allBtns[0] || null;
+      };
+
       const timer = window.setInterval(() => {
         attempts++;
-        const input =
-          document.querySelector('textarea[name="q"]') ||
-          document.querySelector('textarea[aria-label*="Ask" i]') ||
-          document.querySelector('textarea') ||
-          document.querySelector('[contenteditable="true"][role="textbox"]') ||
-          document.querySelector('div[contenteditable="true"]');
-
+        const input = pickVisibleComposer();
         if (input) {
           window.clearInterval(timer);
           input.focus();
@@ -2170,11 +2342,7 @@ export class PlatoSidebarView extends ItemView {
           }
 
           window.setTimeout(() => {
-            const sendBtn =
-              document.querySelector('button[aria-label*="Send" i]') ||
-              document.querySelector('button[aria-label*="Ask" i]') ||
-              document.querySelector('button[aria-label*="Search" i]') ||
-              document.querySelector('button[type="submit"]');
+            const sendBtn = findSendBtn(input);
             if (sendBtn && !sendBtn.disabled) {
               sendBtn.click();
             } else {
@@ -2182,19 +2350,40 @@ export class PlatoSidebarView extends ItemView {
                 new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true })
               );
             }
+            resolve(true);
           }, 180);
           return;
         }
-        if (attempts >= 16) {
+        if (attempts >= ${maxAttempts}) {
           window.clearInterval(timer);
+          resolve(false);
         }
-      }, 250);
-    })()`;
+      }, 220);
+    }))()`;
+  }
+
+  private async trySubmitPendingComposerPrompt(): Promise<void> {
+    const prompt = this.pendingComposerPrompt;
+    if (!prompt || this.mode !== "ai-mode" || !this.webviewEl?.executeJavaScript) return;
+    this.pendingComposerPrompt = null;
 
     try {
-      await this.webviewEl.executeJavaScript(script, true);
+      await this.webviewEl.executeJavaScript(this.buildWebviewComposerScript(prompt, 18), true);
     } catch {
       // Fall back silently if webview navigated mid-execution
+    }
+  }
+
+  private async submitFollowUpInOpenWebview(prompt: string): Promise<boolean> {
+    if (!this.webviewEl?.executeJavaScript) return false;
+    try {
+      const ok = await this.webviewEl.executeJavaScript(
+        this.buildWebviewComposerScript(prompt, 3),
+        true,
+      );
+      return Boolean(ok);
+    } catch {
+      return false;
     }
   }
 
@@ -3387,23 +3576,54 @@ export class PlatoSidebarView extends ItemView {
       const defaultPrompt =
         kind === "generate" ? DEFAULT_NOTE_GENERATE_VISUALS_AI_PROMPT : DEFAULT_NOTE_VISUALS_AI_PROMPT;
       const effectiveInstruction = (customPrompt ?? "").trim() || defaultPrompt;
-      const mobileOverhead = effectiveInstruction.length + active.title.length + 16;
-      const maxNoteChars = Platform.isDesktopApp ? 9500 : Math.max(1000, 2380 - mobileOverhead);
-      const prompt = buildNoteImagesAiPrompt(
-        active.title,
-        active.content,
-        maxNoteChars,
-        customPrompt,
-        defaultPrompt,
-      );
+      const mobileOverhead = effectiveInstruction.length + active.title.length + 140;
+      const chunkLimit = Platform.isDesktopApp ? 7200 : Math.max(950, 2320 - mobileOverhead);
+      const parts = splitNoteIntoPromptParts(active.content, chunkLimit);
+
+      if (parts.length <= 1) {
+        this.noteChunkQueue = null;
+        const singlePrompt = buildNoteChunkMessage({
+          kind,
+          noteTitle: active.title,
+          partIndex: 0,
+          totalParts: 1,
+          chunkText: parts[0] || "",
+          instruction: effectiveInstruction,
+        });
+        new Notice(
+          kind === "generate"
+            ? `Asking Google AI Mode to plan visuals & draw Visual 1 for "${active.title}"...`
+            : `Asking Google AI Mode for visuals matching "${active.title}"...`,
+        );
+        this.understandEngine = "google";
+        this.switchPrimaryMode("ai-mode", false);
+        this.submitPromptToGoogleAiMode(singlePrompt, true);
+        return;
+      }
+
+      this.noteChunkQueue = {
+        kind,
+        noteTitle: active.title,
+        parts,
+        nextIndex: 1,
+        instruction: effectiveInstruction,
+      };
+      const part1Prompt = buildNoteChunkMessage({
+        kind,
+        noteTitle: active.title,
+        partIndex: 0,
+        totalParts: parts.length,
+        chunkText: parts[0],
+        instruction: effectiveInstruction,
+      });
       new Notice(
-        kind === "generate"
-          ? `Asking Google AI Mode to plan visuals & draw Visual 1 for "${active.title}"...`
-          : `Asking Google AI Mode for visuals matching "${active.title}"...`,
+        `Note split into ${parts.length} parts — sending Part 1/${parts.length}. Use the top bar to send Part 2 or generate Visual 1 anytime.`,
+        5000,
       );
       this.understandEngine = "google";
       this.switchPrimaryMode("ai-mode", false);
-      this.submitPromptToGoogleAiMode(prompt, true);
+      this.submitPromptToGoogleAiMode(part1Prompt, true);
+      this.renderNoteChunkStepperBar();
     } finally {
       if (btn) btn.disabled = false;
     }
