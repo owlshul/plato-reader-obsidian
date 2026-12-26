@@ -1,4 +1,4 @@
-import { Editor, MarkdownView, Menu, Notice, Platform, Plugin, TFile, requestUrl } from "obsidian";
+import { Editor, FileView, MarkdownView, Menu, Notice, Platform, Plugin, TFile, requestUrl } from "obsidian";
 import {
   PlatoAIService,
   RequestAbortedError,
@@ -40,6 +40,7 @@ import {
   insertMermaidAfterSelection,
   insertMermaidAtTopOfNote,
   maskPreservedBlocks,
+  normalizeNotebookLmLatex,
   restorePreservedBlocks,
   sanitizeMermaidDiagram,
   splitNoteIntoFormatChunks,
@@ -506,7 +507,8 @@ export default class PlatoReaderPlugin extends Plugin {
       }),
     );
 
-    // Prevent raw data:image/... strings from being pasted directly as multi-hundred-KB wikilinks/URIs
+    // Prevent raw data:image/... strings from being pasted directly as multi-hundred-KB wikilinks/URIs,
+    // and auto-convert NotebookLM / ChatGPT LaTeX delimiters (\[...\], \(...\)) into Obsidian $$...$$ / $...$
     this.registerEvent(
       this.app.workspace.on("editor-paste", (evt, editor, info) => {
         if (evt.defaultPrevented || !info.file || !evt.clipboardData) return;
@@ -514,20 +516,33 @@ export default class PlatoReaderPlugin extends Plugin {
         if (dt.files && dt.files.length > 0) return;
         const plain = (dt.getData("text/plain") || "").trim();
         const html = dt.getData("text/html") || "";
-        if (!/^data:image\//i.test(plain) && !/src=["']data:image\//i.test(html)) return;
-        const dataImageCandidates = extractDroppedImageCandidates({
-          html,
-          uriList: "",
-          plainText: plain,
-          allowAnyHttpUrl: false,
-        }).filter((c) => c.url.startsWith("data:image/"));
-        if (dataImageCandidates.length === 0) return;
-        evt.preventDefault();
         const targetFile = info.file;
-        void this.saveDataCandidatesAndInsert(targetFile.path, dataImageCandidates, (embeds, firstPath) => {
-          editor.replaceSelection(embeds.join("\n"));
-          new Notice(`Saved pasted image to "${firstPath}".`);
-        });
+
+        if (/^data:image\//i.test(plain) || /src=["']data:image\//i.test(html)) {
+          const dataImageCandidates = extractDroppedImageCandidates({
+            html,
+            uriList: "",
+            plainText: plain,
+            allowAnyHttpUrl: false,
+          }).filter((c) => c.url.startsWith("data:image/"));
+          if (dataImageCandidates.length > 0) {
+            evt.preventDefault();
+            void this.saveDataCandidatesAndInsert(targetFile.path, dataImageCandidates, (embeds, firstPath) => {
+              editor.replaceSelection(embeds.join("\n"));
+              new Notice(`Saved pasted image to "${firstPath}".`);
+            });
+            return;
+          }
+        }
+
+        if (plain.includes("\\[") || plain.includes("\\(") || html.includes("\\[") || html.includes("\\(")) {
+          window.setTimeout(() => {
+            void this.app.vault.process(targetFile, (content) => {
+              const converted = normalizeNotebookLmLatex(content);
+              return converted === content ? content : converted;
+            });
+          }, 180);
+        }
       }),
     );
 
@@ -851,8 +866,13 @@ export default class PlatoReaderPlugin extends Plugin {
     this.registerEvent(
       this.app.workspace.on("active-leaf-change", (leaf) => {
         this.hidePill();
-        if (leaf?.view instanceof MarkdownView && leaf.view.file) {
-          this.lastMarkdownFile = leaf.view.file;
+        const activeView = leaf?.view;
+        if (
+          (activeView instanceof MarkdownView ||
+            (activeView instanceof FileView && activeView.getViewType() === "pacer")) &&
+          activeView.file
+        ) {
+          this.lastMarkdownFile = activeView.file;
           this.updateSidebarNoteBadges();
         }
       }),
@@ -1162,6 +1182,11 @@ export default class PlatoReaderPlugin extends Plugin {
       this.lastMarkdownFile = activeView.file;
       return activeView.file;
     }
+    const activeFileView = this.app.workspace.getActiveViewOfType(FileView);
+    if (activeFileView?.getViewType() === "pacer" && activeFileView.file) {
+      this.lastMarkdownFile = activeFileView.file;
+      return activeFileView.file;
+    }
     const activeFile = this.app.workspace.getActiveFile();
     if (activeFile && activeFile.extension === "md") {
       this.lastMarkdownFile = activeFile;
@@ -1226,7 +1251,11 @@ export default class PlatoReaderPlugin extends Plugin {
   }
 
   private captureActiveSelection(): CapturedSelection | null {
-    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    const mdView = this.app.workspace.getActiveViewOfType(MarkdownView);
+    const activeFileView = !mdView ? this.app.workspace.getActiveViewOfType(FileView) : null;
+    const view =
+      mdView ??
+      (activeFileView && activeFileView.getViewType() === "pacer" ? activeFileView : null);
     if (!view || !view.file) return null;
 
     const domSel = window.getSelection();
@@ -1240,9 +1269,9 @@ export default class PlatoReaderPlugin extends Plugin {
 
     const file = view.file;
     this.lastMarkdownFile = file;
-    const mode = view.getMode();
+    const mode = view instanceof MarkdownView ? view.getMode() : "preview";
 
-    if (mode === "source") {
+    if (view instanceof MarkdownView && mode === "source") {
       const editor = view.editor;
       const selected = editor.getSelection();
       if (!selected || !selected.trim()) return null;
@@ -2022,13 +2051,14 @@ export default class PlatoReaderPlugin extends Plugin {
       );
     }
 
-    const { markdown: finalMarkdown, missingBlockTokens } = restorePreservedBlocks(
+    const { markdown: restoredMarkdown, missingBlockTokens } = restorePreservedBlocks(
       combinedBody,
       masked,
     );
     if (missingBlockTokens.length > 0) {
       throw new Error("Safety check caught a missing image/diagram block. Your note was NOT modified.");
     }
+    const finalMarkdown = normalizeNotebookLmLatex(restoredMarkdown);
 
     this.lastAutoformatBackup = {
       filePath: file.path,

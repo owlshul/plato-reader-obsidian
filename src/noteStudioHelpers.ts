@@ -126,6 +126,136 @@ export function restorePreservedBlocks(
 }
 
 /**
+ * Converts NotebookLM / ChatGPT LaTeX delimiters (`\[...\]` and `\(...\)`)
+ * into Obsidian-compatible MathJax (`$$...$$` and `$...$`), leaving code
+ * blocks and inline code spans untouched.
+ */
+export function normalizeNotebookLmLatex(markdown: string): string {
+  if (!markdown || (!markdown.includes("\\[") && !markdown.includes("\\("))) {
+    return markdown;
+  }
+
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  const codeTokens: string[] = [];
+  const stashCode = (raw: string): string => {
+    const tok = `\u0000PLATO_CODE_${codeTokens.length}\u0000`;
+    codeTokens.push(raw);
+    return tok;
+  };
+
+  // Mask fenced code blocks first
+  const outLines: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const fence = lines[i].match(/^\s*(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      const ch = fence[1][0];
+      const len = fence[1].length;
+      const closeRe = new RegExp(`^\\s*${ch}{${len},}\\s*$`);
+      let end = i + 1;
+      while (end < lines.length && !closeRe.test(lines[end])) end++;
+      const block = lines.slice(i, Math.min(lines.length, end + 1)).join("\n");
+      outLines.push(stashCode(block));
+      i = end + 1;
+      continue;
+    }
+    // Mask inline code spans on non-fenced lines
+    outLines.push(lines[i].replace(/`+[^`\n]*`+/g, (m) => stashCode(m)));
+    i++;
+  }
+
+  let working = outLines.join("\n");
+
+  // 1. Convert inline \(...\) -> $...$ (trim inner whitespace so Obsidian parses it cleanly)
+  working = working.replace(/\\\(([^\n]*?)\\\)/g, (full, inner: string) => {
+    const trimmed = inner.trim();
+    if (!trimmed) return full;
+    return `$${trimmed}$`;
+  });
+
+  // 2. Convert display \[...\] -> $$...$$ cleanly on standalone indented lines
+  const transformedLines: string[] = [];
+  const splitWorking = working.split("\n");
+
+  const getChildIndent = (line: string): string => {
+    const bqMatch = line.match(/^((?:\s*>\s*)+)/);
+    if (bqMatch) return bqMatch[1];
+    const listMatch = line.match(/^(\s*)(?:[-*+]|\d+[.)])\s+/);
+    if (listMatch) return `${listMatch[1]}    `;
+    const wsMatch = line.match(/^(\s*)/);
+    return wsMatch ? wsMatch[1] : "";
+  };
+
+  for (let li = 0; li < splitWorking.length; li++) {
+    let curLine = splitWorking[li];
+    if (!curLine.includes("\\[")) {
+      transformedLines.push(curLine);
+      continue;
+    }
+
+    // Check if \[...\] spans multiple lines starting on curLine
+    const startIdx = curLine.indexOf("\\[");
+    let endLineIdx = li;
+    let endColIdx = curLine.indexOf("\\]", startIdx + 2);
+    while (endColIdx === -1 && endLineIdx + 1 < splitWorking.length && endLineIdx - li < 20) {
+      endLineIdx++;
+      endColIdx = splitWorking[endLineIdx].indexOf("\\]");
+    }
+
+    if (endColIdx === -1) {
+      transformedLines.push(curLine);
+      continue;
+    }
+
+    const beforeText = curLine.slice(0, startIdx);
+    const childIndent = getChildIndent(curLine);
+    let mathInner = "";
+    let afterText = "";
+
+    if (endLineIdx === li) {
+      mathInner = curLine.slice(startIdx + 2, endColIdx).trim();
+      afterText = curLine.slice(endColIdx + 2).trim();
+    } else {
+      const pieces = [curLine.slice(startIdx + 2)];
+      for (let k = li + 1; k < endLineIdx; k++) pieces.push(splitWorking[k]);
+      pieces.push(splitWorking[endLineIdx].slice(0, endColIdx));
+      mathInner = pieces.join("\n").trim();
+      afterText = splitWorking[endLineIdx].slice(endColIdx + 2).trim();
+      li = endLineIdx;
+    }
+
+    const onlyPrefix = /^[\s>]*$/.test(beforeText);
+    if (onlyPrefix) {
+      const prefix = beforeText;
+      transformedLines.push(`${prefix}$$`);
+      for (const ml of mathInner.split("\n")) {
+        transformedLines.push(`${prefix}${ml.trimEnd()}`);
+      }
+      transformedLines.push(`${prefix}$$`);
+      if (afterText) {
+        transformedLines.push(`${prefix}${afterText}`);
+      }
+    } else {
+      transformedLines.push(beforeText.trimEnd());
+      transformedLines.push(`${childIndent}$$`);
+      for (const ml of mathInner.split("\n")) {
+        transformedLines.push(`${childIndent}${ml.trimEnd()}`);
+      }
+      transformedLines.push(`${childIndent}$$`);
+      if (afterText) {
+        transformedLines.push(`${childIndent}${afterText}`);
+      }
+    }
+  }
+
+  let restored = transformedLines.join("\n");
+  for (let idx = 0; idx < codeTokens.length; idx++) {
+    restored = restored.split(`\u0000PLATO_CODE_${idx}\u0000`).join(codeTokens[idx]);
+  }
+  return restored;
+}
+
+/**
  * Splits long note bodies along blank lines or headings so each AI format pass
  * stays safely below model output token limits without truncating content.
  */
