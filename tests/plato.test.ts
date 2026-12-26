@@ -42,6 +42,7 @@ import { computePillPosition } from "../src/floatingPill.ts";
 import { importFromPlatoReaderDesktop } from "../src/platoConfigImporter.ts";
 import {
   checkContentIntegrity,
+  containsNotebookLmLatex,
   extractSectionForSelection,
   insertMermaidAfterSelection,
   insertMermaidAtTopOfNote,
@@ -879,20 +880,25 @@ test("note studio helpers preserve blocks/frontmatter, enforce retention, and in
   assert.ok(belowHeading.indexOf("```mermaid") < belowHeading.indexOf("Harmony of Reason"));
 });
 
-test("normalizeNotebookLmLatex converts display \\[...\\] and inline \\(...\\) while sparing code", () => {
+test("normalizeNotebookLmLatex converts display \\[...\\], stripped [\\text{...}\\], and inline \\(...\\) while sparing code", () => {
   const sample = [
     "- **How Printing Works (Cause \\(\\rightarrow\\) Effect):** \\[\\text{RBI decides economy needs ₹500 note} \\longrightarrow \\text{Note issued}\\]",
+    "[\\text{Depositors demand cash sooner than loans mature} \\longrightarrow \\text{Bank collapse prevented}\\]",
     "> **Memory Aid:** **5 + 16 = 21** (\\(\\le\\) 5-year term).",
     "`\\[ignore inside inline code\\]`",
+    "[Normal link](https://example.com)",
     "```latex",
     "\\[ignore inside fence\\]",
     "```",
   ].join("\n");
 
   const fixed = normalizeNotebookLmLatex(sample);
+  assert.equal(containsNotebookLmLatex(sample), true);
   assert.ok(fixed.includes("Cause $\\rightarrow$ Effect"));
   assert.ok(fixed.includes("($\\le$ 5-year term)"));
   assert.ok(fixed.includes("    $$\n    \\text{RBI decides economy needs ₹500 note} \\longrightarrow \\text{Note issued}\n    $$"));
+  assert.ok(fixed.includes("$$\n\\text{Depositors demand cash sooner than loans mature} \\longrightarrow \\text{Bank collapse prevented}\n$$"));
+  assert.ok(fixed.includes("[Normal link](https://example.com)"));
   assert.ok(fixed.includes("`\\[ignore inside inline code\\]`"));
   assert.ok(fixed.includes("\\[ignore inside fence\\]"));
   assert.equal(normalizeNotebookLmLatex(fixed), fixed);

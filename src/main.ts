@@ -36,6 +36,7 @@ import {
 } from "./types";
 import {
   checkContentIntegrity,
+  containsNotebookLmLatex,
   extractSectionForSelection,
   insertMermaidAfterSelection,
   insertMermaidAtTopOfNote,
@@ -135,6 +136,7 @@ export default class PlatoReaderPlugin extends Plugin {
   private sidebarControllers = new Map<string, AbortController>();
   private mermaidObserver: MutationObserver | null = null;
   private mermaidScanRaf: number | null = null;
+  private latexPasteTimers: number[] = [];
 
   private readonly visualHttp: HttpRequestFn = async ({ url, method = "GET", headers, body }) => {
     const res = await requestUrl({
@@ -507,8 +509,7 @@ export default class PlatoReaderPlugin extends Plugin {
       }),
     );
 
-    // Prevent raw data:image/... strings from being pasted directly as multi-hundred-KB wikilinks/URIs,
-    // and auto-convert NotebookLM / ChatGPT LaTeX delimiters (\[...\], \(...\)) into Obsidian $$...$$ / $...$
+    // Prevent raw data:image/... strings from being pasted directly as multi-hundred-KB wikilinks/URIs
     this.registerEvent(
       this.app.workspace.on("editor-paste", (evt, editor, info) => {
         if (evt.defaultPrevented || !info.file || !evt.clipboardData) return;
@@ -516,34 +517,48 @@ export default class PlatoReaderPlugin extends Plugin {
         if (dt.files && dt.files.length > 0) return;
         const plain = (dt.getData("text/plain") || "").trim();
         const html = dt.getData("text/html") || "";
+        if (!/^data:image\//i.test(plain) && !/src=["']data:image\//i.test(html)) return;
+        const dataImageCandidates = extractDroppedImageCandidates({
+          html,
+          uriList: "",
+          plainText: plain,
+          allowAnyHttpUrl: false,
+        }).filter((c) => c.url.startsWith("data:image/"));
+        if (dataImageCandidates.length === 0) return;
+        evt.preventDefault();
         const targetFile = info.file;
-
-        if (/^data:image\//i.test(plain) || /src=["']data:image\//i.test(html)) {
-          const dataImageCandidates = extractDroppedImageCandidates({
-            html,
-            uriList: "",
-            plainText: plain,
-            allowAnyHttpUrl: false,
-          }).filter((c) => c.url.startsWith("data:image/"));
-          if (dataImageCandidates.length > 0) {
-            evt.preventDefault();
-            void this.saveDataCandidatesAndInsert(targetFile.path, dataImageCandidates, (embeds, firstPath) => {
-              editor.replaceSelection(embeds.join("\n"));
-              new Notice(`Saved pasted image to "${firstPath}".`);
-            });
-            return;
-          }
-        }
-
-        if (plain.includes("\\[") || plain.includes("\\(") || html.includes("\\[") || html.includes("\\(")) {
-          window.setTimeout(() => {
-            void this.app.vault.process(targetFile, (content) => {
-              const converted = normalizeNotebookLmLatex(content);
-              return converted === content ? content : converted;
-            });
-          }, 180);
-        }
+        void this.saveDataCandidatesAndInsert(targetFile.path, dataImageCandidates, (embeds, firstPath) => {
+          editor.replaceSelection(embeds.join("\n"));
+          new Notice(`Saved pasted image to "${firstPath}".`);
+        });
       }),
+    );
+
+    // Capture-phase paste listener runs BEFORE better-paste / CodeMirror so NotebookLM/ChatGPT
+    // LaTeX delimiters (\[...\], [\text{...}\], \(...\)) still convert even when better-paste handles the paste.
+    this.registerDomEvent(
+      document,
+      "paste",
+      (evt: ClipboardEvent) => {
+        const targetEl = evt.target as HTMLElement | null;
+        if (!targetEl?.closest(".cm-editor")) return;
+        const dt = evt.clipboardData;
+        if (!dt || (dt.files && dt.files.length > 0)) return;
+        const plain = dt.getData("text/plain") || "";
+        const html = dt.getData("text/html") || "";
+        if (!containsNotebookLmLatex(plain) && !containsNotebookLmLatex(html)) return;
+
+        const targetFile = this.getTargetMarkdownFile();
+        if (!targetFile) return;
+
+        for (const t of this.latexPasteTimers) window.clearTimeout(t);
+        this.latexPasteTimers = [140, 480].map((delayMs) =>
+          window.setTimeout(() => {
+            void this.applyLatexNormalizationToFile(targetFile);
+          }, delayMs),
+        );
+      },
+      true,
     );
 
     this.pill = new FloatingExplainPill(this.settings.selectionPillItems, (item: SelectionPillItem) => {
@@ -748,6 +763,20 @@ export default class PlatoReaderPlugin extends Plugin {
         } else {
           new Notice("Select a heading or passage in your note first.");
         }
+      },
+    });
+
+    this.addCommand({
+      id: "convert-notebooklm-latex",
+      name: "Convert NotebookLM / ChatGPT LaTeX (\\[...\\] -> $$...$$) in active note",
+      callback: async () => {
+        const file = this.getTargetMarkdownFile();
+        if (!file) {
+          new Notice("Open a Markdown note first.");
+          return;
+        }
+        const changed = await this.applyLatexNormalizationToFile(file);
+        new Notice(changed ? `Converted NotebookLM math in "${file.basename}".` : "No unconverted NotebookLM math found.");
       },
     });
 
@@ -983,6 +1012,8 @@ export default class PlatoReaderPlugin extends Plugin {
     this.mermaidObserver?.disconnect();
     this.mermaidObserver = null;
     document.querySelectorAll(".plato-mermaid-fs-btn").forEach((el) => el.remove());
+    for (const t of this.latexPasteTimers) window.clearTimeout(t);
+    this.latexPasteTimers = [];
     this.clearPillTimer();
     this.pill?.destroy();
     this.popover?.destroy();
@@ -2467,6 +2498,49 @@ export default class PlatoReaderPlugin extends Plugin {
       }
     }
     return clean;
+  }
+
+  private async applyLatexNormalizationToFile(targetFile: TFile): Promise<boolean> {
+    let appliedToLiveEditor = false;
+    this.app.workspace.iterateAllLeaves((leaf) => {
+      if (appliedToLiveEditor) return;
+      if (!(leaf.view instanceof MarkdownView) || leaf.view.file?.path !== targetFile.path) return;
+      const editor = leaf.view.editor;
+      const current = editor.getValue();
+      const converted = normalizeNotebookLmLatex(current);
+      if (converted === current) return;
+
+      const oldLines = current.replace(/\r\n/g, "\n").split("\n");
+      const newLines = converted.split("\n");
+      let firstDiff = 0;
+      while (firstDiff < oldLines.length && firstDiff < newLines.length && oldLines[firstDiff] === newLines[firstDiff]) {
+        firstDiff++;
+      }
+      let oldEnd = oldLines.length - 1;
+      let newEnd = newLines.length - 1;
+      while (oldEnd > firstDiff && newEnd > firstDiff && oldLines[oldEnd] === newLines[newEnd]) {
+        oldEnd--;
+        newEnd--;
+      }
+      const replacement = newLines.slice(firstDiff, newEnd + 1).join("\n");
+      editor.replaceRange(
+        replacement,
+        { line: firstDiff, ch: 0 },
+        { line: oldEnd, ch: (oldLines[oldEnd] ?? "").length },
+      );
+      appliedToLiveEditor = true;
+    });
+
+    if (appliedToLiveEditor) return true;
+
+    let changedOnDisk = false;
+    await this.app.vault.process(targetFile, (content) => {
+      const converted = normalizeNotebookLmLatex(content);
+      if (converted === content) return content;
+      changedOnDisk = true;
+      return converted;
+    });
+    return changedOnDisk;
   }
 
   private async saveDataCandidatesAndInsert(

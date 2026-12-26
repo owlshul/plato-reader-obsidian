@@ -125,13 +125,21 @@ export function restorePreservedBlocks(
   return { markdown: restored, missingBlockTokens };
 }
 
+const STRIPPED_OPEN_LATEX_RE =
+  /\[(?=\s*\\(?:text|textbf|textit|mathrm|mathbf|frac|sqrt|sum|int|prod|left|right|rightarrow|longrightarrow|leftarrow|leftrightarrow|uparrow|downarrow|le|ge|approx|neq|times|div|cdot)\b)/i;
+
+export function containsNotebookLmLatex(text: string): boolean {
+  if (!text) return false;
+  return text.includes("\\[") || text.includes("\\(") || STRIPPED_OPEN_LATEX_RE.test(text);
+}
+
 /**
- * Converts NotebookLM / ChatGPT LaTeX delimiters (`\[...\]` and `\(...\)`)
- * into Obsidian-compatible MathJax (`$$...$$` and `$...$`), leaving code
- * blocks and inline code spans untouched.
+ * Converts NotebookLM / ChatGPT LaTeX delimiters (`\[...\]`, `[\text{...}\]`,
+ * and `\(...\)`) into Obsidian-compatible MathJax (`$$...$$` and `$...$`),
+ * leaving code blocks and inline code spans untouched.
  */
 export function normalizeNotebookLmLatex(markdown: string): string {
-  if (!markdown || (!markdown.includes("\\[") && !markdown.includes("\\("))) {
+  if (!containsNotebookLmLatex(markdown)) {
     return markdown;
   }
 
@@ -165,6 +173,12 @@ export function normalizeNotebookLmLatex(markdown: string): string {
   }
 
   let working = outLines.join("\n");
+
+  // Recover stripped opening backslash before display math (e.g. `[\text{...}\]` -> `\[\text{...}\]`)
+  working = working.replace(
+    /\[(?=\s*\\(?:text|textbf|textit|mathrm|mathbf|frac|sqrt|sum|int|prod|left|right|rightarrow|longrightarrow|leftarrow|leftrightarrow|uparrow|downarrow|le|ge|approx|neq|times|div|cdot)\b)([^\n]*?)\\\]/g,
+    "\\[$1\\]",
+  );
 
   // 1. Convert inline \(...\) -> $...$ (trim inner whitespace so Obsidian parses it cleanly)
   working = working.replace(/\\\(([^\n]*?)\\\)/g, (full, inner: string) => {
